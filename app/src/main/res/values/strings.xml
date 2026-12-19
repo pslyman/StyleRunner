@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StyleRunner</string>
+    <string name="apps_title">Apps</string>
+    <string name="set_default_home">Set as default launcher</string>
+    <string name="loading_apps">Loading apps…</string>
+    <string name="no_apps">No launchable apps found.</string>
+    <string name="app_unavailable">Couldn’t open %1$s.</string>
+</resources>
