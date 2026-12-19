@@ -1,0 +1,386 @@
+package io.github.pslyman.stylerunner
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.util.UUID
+import kotlin.math.abs
+
+internal const val START_PAGE_ID = "start"
+internal const val DEFAULT_TILE_COLOR = 0xFF12645B.toInt()
+internal const val DEFAULT_TEXT_COLOR = 0xFFF0ECEC.toInt()
+
+data class Cell(val column: Int, val row: Int)
+
+data class GridRegion(val cell: Cell, val columns: Int = 1, val rows: Int = 1) {
+    val right get() = cell.column + columns
+    val bottom get() = cell.row + rows
+
+    fun covers(column: Int, row: Int) =
+        column in cell.column until right && row in cell.row until bottom
+
+    fun overlaps(other: GridRegion) =
+        cell.column < other.right && right > other.cell.column &&
+            cell.row < other.bottom && bottom > other.cell.row
+
+    companion object {
+        fun between(start: Cell, end: Cell) = GridRegion(
+            Cell(minOf(start.column, end.column), minOf(start.row, end.row)),
+            abs(start.column - end.column) + 1,
+            abs(start.row - end.row) + 1,
+        )
+    }
+}
+
+sealed interface TileContent {
+    data class Shortcut(
+        val component: ComponentName,
+        val label: String,
+        val showLabel: Boolean,
+        val showIcon: Boolean = true,
+    ) : TileContent {
+        init {
+            require(showIcon || showLabel)
+        }
+    }
+
+    data class Widget(
+        val widgetId: Int,
+        val label: String,
+        val zeroPadding: Boolean,
+    ) : TileContent
+
+    data class StickyNote(val id: String) : TileContent
+
+    data object AllApps : TileContent
+}
+
+data class Tile(
+    val cell: Cell,
+    val content: TileContent,
+    val columns: Int = 1,
+    val rows: Int = 1,
+    val backgroundColor: Int? = null,
+    val textColor: Int? = null,
+) {
+    val region = GridRegion(cell, columns, rows)
+    val right get() = region.right
+    val bottom get() = region.bottom
+    fun covers(column: Int, row: Int) = region.covers(column, row)
+    fun overlaps(other: Tile) = region.overlaps(other.region)
+}
+
+data class HomePage(
+    val id: String,
+    val number: Int,
+    val columns: Int = 4,
+    val tiles: List<Tile> = emptyList(),
+    val name: String? = null,
+    val rowCount: Int? = null,
+) {
+    val occupiedRows get() = tiles.maxOfOrNull(Tile::bottom) ?: 0
+
+    fun canPlace(tile: Tile) = canPlace(tile.region, replacing = tile.cell)
+
+    fun canPlace(region: GridRegion, replacing: Cell? = null) =
+        region.columns > 0 && region.rows > 0 && region.cell.column >= 0 && region.cell.row >= 0 &&
+            region.right <= columns && (rowCount == null || region.bottom <= rowCount) &&
+            tiles.none { it.cell != replacing && it.region.overlaps(region) }
+
+    fun maxWidthAt(cell: Cell) =
+        (cell.column until columns).takeWhile { column ->
+            tiles.none { it.covers(column, cell.row) }
+        }.size
+
+    fun withTile(tile: Tile, replace: Boolean = false): HomePage? {
+        val original = tiles.find { it.cell == tile.cell }
+        if (replace) {
+            original ?: return null
+            val resizableFolder = original.content == TileContent.AllApps && tile.content == TileContent.AllApps
+            if (!resizableFolder && original.columns != tile.columns) return null
+        }
+        if (!canPlace(tile.region, replacing = tile.cell.takeIf { replace })) return null
+        val updated = if (replace) tiles.map { if (it.cell == tile.cell) tile else it } else tiles + tile
+        return copy(tiles = updated)
+    }
+
+    fun movingTile(from: Cell, to: Cell): HomePage? {
+        val tile = tiles.find { it.cell == from } ?: return null
+        val moved = tile.copy(cell = to)
+        if (!canPlace(moved.region, replacing = from)) return null
+        return copy(tiles = tiles.map { if (it.cell == from) moved else it })
+    }
+
+    fun addingTiles(first: Tile, rest: List<TileContent>): HomePage? {
+        val start = withTile(first) ?: return null
+        val lastRow = rowCount ?: (maxOf(occupiedRows, first.bottom) + rest.size / columns + 1)
+        val vacant = (0 until lastRow).asSequence().flatMap { row ->
+            (0 until columns).asSequence().filter { column ->
+                start.tiles.none { it.covers(column, row) }
+            }.map { column -> Cell(column, row) }
+        }.take(rest.size).toList()
+        if (vacant.size != rest.size) return null
+        return copy(tiles = start.tiles + vacant.zip(rest) { cell, content -> Tile(cell, content) })
+    }
+
+    fun removingRow(row: Int, total: Int): Pair<HomePage, List<Tile>>? {
+        val count = rowCount ?: maxOf(total, occupiedRows)
+        if (count <= 1 || row !in 0 until count) return null
+        val (removed, kept) = tiles.partition { row in it.cell.row until it.bottom }
+        return copy(
+            rowCount = count - 1,
+            tiles = kept.map { if (it.cell.row > row) it.copy(cell = it.cell.copy(row = it.cell.row - 1)) else it },
+        ) to removed
+    }
+
+    fun withColumns(newColumns: Int): HomePage? {
+        if (tiles.any { it.columns > newColumns }) return null
+        val (fits, overflow) = tiles.partition { it.right <= newColumns }
+        val placed = fits.toMutableList()
+        for (tile in overflow.sortedWith(compareBy({ it.cell.row }, { it.cell.column }))) {
+            // A row after the last placed tile is always empty.
+            val lastRow = placed.maxOfOrNull(Tile::bottom) ?: 0
+            val newTile = (0..lastRow).asSequence().flatMap { row ->
+                (0..newColumns - tile.columns).asSequence().map { column ->
+                    tile.copy(cell = Cell(column, row))
+                }
+            }.first { candidate -> placed.none(candidate::overlaps) }
+            placed.add(newTile)
+        }
+        val rows = rowCount?.let { maxOf(it, placed.maxOfOrNull(Tile::bottom) ?: 0) }
+        return copy(columns = newColumns, tiles = placed, rowCount = rows)
+    }
+}
+
+class HomeStore(context: Context) {
+    private val preferences = context.getSharedPreferences("home", Context.MODE_PRIVATE)
+    private val notePreferences = context.getSharedPreferences("notes", Context.MODE_PRIVATE)
+    private val noteStates = mutableMapOf<String, MutableState<String>>()
+    var pages by mutableStateOf(
+        load() ?: listOf(HomePage(START_PAGE_ID, 1, tiles = listOf(Tile(Cell(0, 0), TileContent.AllApps)))),
+    )
+        private set
+    var aliases by mutableStateOf(loadAliases())
+        private set
+    var drawerSettings by mutableStateOf(
+        DrawerSettings(preferences.getBoolean("drawerGrid", false), preferences.getBoolean("drawerKeyboard", false)),
+    )
+        private set
+    var colors by mutableStateOf(
+        HomeColors(
+            preferences.getInt("tileColor", DEFAULT_TILE_COLOR),
+            preferences.getInt("textColor", DEFAULT_TEXT_COLOR),
+        ),
+    )
+        private set
+
+    fun insertPage(index: Int) {
+        val page = HomePage(UUID.randomUUID().toString(), pages.maxOf(HomePage::number) + 1)
+        save(pages.toMutableList().apply { add(index, page) })
+    }
+
+    fun removePage(id: String): HomePage? {
+        if (id == START_PAGE_ID) return null
+        val page = pages.find { it.id == id } ?: return null
+        save(pages - page)
+        page.tiles.forEach(::forgetNote)
+        return page
+    }
+
+    fun putTile(pageId: String, tile: Tile, replace: Boolean = false, alias: String? = null): Boolean {
+        val page = pages.find { it.id == pageId } ?: return false
+        val updated = page.withTile(tile, replace) ?: return false
+        val shortcut = tile.content as? TileContent.Shortcut
+        val names = if (alias != null && shortcut != null) aliases.withAlias(shortcut.component, alias) else aliases
+        save(pages.map { if (it.id == pageId) updated else it }, names)
+        return true
+    }
+
+    fun putTiles(pageId: String, first: Tile, rest: List<TileContent>): Boolean {
+        val page = pages.find { it.id == pageId } ?: return false
+        val updated = page.addingTiles(first, rest) ?: return false
+        update(updated)
+        return true
+    }
+
+    fun moveTile(pageId: String, from: Cell, to: Cell) {
+        val page = pages.find { it.id == pageId } ?: return
+        page.movingTile(from, to)?.let(::update)
+    }
+
+    fun removeRow(pageId: String, row: Int, total: Int): List<Tile> {
+        val page = pages.find { it.id == pageId } ?: return emptyList()
+        val (updated, removed) = page.removingRow(row, total) ?: return emptyList()
+        update(updated)
+        removed.forEach(::forgetNote)
+        return removed
+    }
+
+    fun removeTile(pageId: String, tile: Tile) {
+        val page = pages.find { it.id == pageId } ?: return
+        if (tile !in page.tiles) return
+        update(page.copy(tiles = page.tiles - tile))
+        forgetNote(tile)
+    }
+
+    fun update(page: HomePage) {
+        save(pages.map { if (it.id == page.id) page else it })
+    }
+
+    fun setAlias(component: ComponentName, name: String) {
+        val updated = aliases.withAlias(component, name)
+        if (updated == aliases) return
+        preferences.edit { putString("aliases", JSONObject(updated).toString()) }
+        aliases = updated
+    }
+
+    fun updateColors(updated: HomeColors) {
+        preferences.edit {
+            putInt("tileColor", updated.tile)
+            putInt("textColor", updated.text)
+        }
+        colors = updated
+    }
+
+    fun updateDrawerSettings(updated: DrawerSettings) {
+        preferences.edit {
+            putBoolean("drawerGrid", updated.grid)
+            putBoolean("drawerKeyboard", updated.autoKeyboard)
+        }
+        drawerSettings = updated
+    }
+
+    fun noteText(id: String) = noteState(id).value
+
+    fun writeNote(id: String, text: String) {
+        val state = noteState(id)
+        if (state.value == text) return
+        state.value = text
+        notePreferences.edit { putString(id, text) }
+    }
+
+    private fun noteState(id: String) = noteStates.getOrPut(id) {
+        mutableStateOf(notePreferences.getString(id, "").orEmpty())
+    }
+
+    private fun forgetNote(tile: Tile) {
+        val note = tile.content as? TileContent.StickyNote ?: return
+        notePreferences.edit { remove(note.id) }
+        noteStates.remove(note.id)
+    }
+
+    private fun save(updated: List<HomePage>, names: Map<String, String> = aliases) {
+        val array = JSONArray(updated.map { page ->
+            JSONObject()
+                .put("id", page.id)
+                .put("number", page.number)
+                .put("columns", page.columns)
+                .put("tiles", JSONArray(page.tiles.map(Tile::toJson)))
+                .put("name", page.name)
+                .put("rows", page.rowCount)
+        })
+        preferences.edit {
+            putString("pages", array.toString())
+            if (names != aliases) putString("aliases", JSONObject(names).toString())
+        }
+        pages = updated
+        aliases = names
+    }
+
+    private fun load(): List<HomePage>? {
+        val value = preferences.getString("pages", null) ?: return null
+        return try {
+            val array = JSONArray(value)
+            List(array.length()) { index ->
+                val page = array.getJSONObject(index)
+                val tiles = page.getJSONArray("tiles")
+                HomePage(
+                    id = page.getString("id"),
+                    number = page.getInt("number"),
+                    columns = page.getInt("columns"),
+                    tiles = List(tiles.length()) { tileFromJson(tiles.getJSONObject(it)) },
+                    name = page.optString("name").takeIf { it.isNotBlank() },
+                    rowCount = page.optInt("rows").takeIf { it > 0 },
+                )
+            }.takeIf { it.isNotEmpty() }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun loadAliases(): Map<String, String> = try {
+        val data = JSONObject(preferences.getString("aliases", "{}") ?: "{}")
+        data.keys().asSequence().associateWith(data::getString)
+    } catch (_: JSONException) {
+        emptyMap()
+    }
+}
+
+data class HomeColors(val tile: Int, val text: Int)
+
+data class DrawerSettings(val grid: Boolean, val autoKeyboard: Boolean)
+
+private fun Map<String, String>.withAlias(component: ComponentName, name: String): Map<String, String> {
+    val key = component.flattenToString()
+    val alias = name.trim()
+    return if (alias.isEmpty()) this - key else this + (key to alias)
+}
+
+internal fun Tile.toJson(): JSONObject = JSONObject()
+    .put("row", cell.row)
+    .put("column", cell.column)
+    .put("width", columns)
+    .put("height", rows)
+    .put("backgroundColor", backgroundColor)
+    .put("textColor", textColor)
+    .apply {
+        when (val item = content) {
+            is TileContent.Shortcut -> {
+                put("label", item.label)
+                put("component", item.component.flattenToString())
+                put("showLabel", item.showLabel)
+                put("showIcon", item.showIcon)
+            }
+            is TileContent.Widget -> {
+                put("label", item.label)
+                put("widgetId", item.widgetId)
+                put("zeroPadding", item.zeroPadding)
+            }
+            is TileContent.StickyNote -> put("noteId", item.id)
+            TileContent.AllApps -> put("allApps", true)
+        }
+    }
+
+internal fun tileFromJson(value: JSONObject): Tile {
+    val content = when {
+        value.has("noteId") -> TileContent.StickyNote(value.getString("noteId"))
+        value.optBoolean("allApps") -> TileContent.AllApps
+        value.has("widgetId") -> TileContent.Widget(
+            value.getInt("widgetId"), value.getString("label"), value.getBoolean("zeroPadding"),
+        )
+        else -> {
+            val component = ComponentName.unflattenFromString(value.getString("component"))
+                ?: throw JSONException("Invalid shortcut component")
+            val showLabel = value.getBoolean("showLabel")
+            TileContent.Shortcut(
+                component, value.getString("label"), showLabel,
+                showIcon = !showLabel || value.optBoolean("showIcon", true),
+            )
+        }
+    }
+    return Tile(
+        Cell(value.getInt("column"), value.getInt("row")),
+        content,
+        value.getInt("width"),
+        value.getInt("height"),
+        backgroundColor = value.optInt("backgroundColor").takeIf { value.has("backgroundColor") },
+        textColor = value.optInt("textColor").takeIf { value.has("textColor") },
+    )
+}
