@@ -40,6 +40,11 @@ internal enum class ColorTarget { TILE, TEXT }
 @Composable
 internal fun AppearanceEditor(colors: HomeColors, onClose: () -> Unit, onSave: (HomeColors) -> Unit) {
     var target by rememberSaveable { mutableStateOf<ColorTarget?>(null) }
+    var showGradient by rememberSaveable { mutableStateOf(false) }
+    if (showGradient) {
+        TileGradientEditor(colors.gradient, onChange = { onSave(colors.copy(gradient = it)) }, onClose = { showGradient = false })
+        return
+    }
     val selected = target
     if (selected != null) {
         val isTile = selected == ColorTarget.TILE
@@ -67,6 +72,9 @@ internal fun AppearanceEditor(colors: HomeColors, onClose: () -> Unit, onSave: (
                 Column {
                     ColorOption(stringResource(R.string.base_tile_color), colors.tile) { target = ColorTarget.TILE }
                     ColorOption(stringResource(R.string.base_text_color), colors.text) { target = ColorTarget.TEXT }
+                    TextButton(onClick = { showGradient = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.tile_gradient))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },

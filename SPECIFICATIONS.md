@@ -28,6 +28,7 @@
 - The widget picker shows a visual preview for each widget, along with the provider name and suggested size where available. Widgets that cannot be rendered fall back to provider identification.
 - Users can set a base tile background and a base text color for the launcher, including its headings, app list, and shortcut labels. Individual tiles can override their backgrounds; shortcut tiles can also override their label color. Native widget contents keep their provider's colors.
 - An individual tile background can be explicitly transparent to show the launcher background. This is distinct from inheriting the base tile color and does not change a native widget's own background.
+- **Tile gradient** is a shared diagonal color layer across each page's occupied grid, visible only inside default and transparent tiles. Custom opaque tile colors take precedence; the wallpaper remains visible between tiles.
 - Long-press an app in All apps or edit one of its shortcut tiles to rename it. The alias belongs to the app entry, is used by all its shortcuts and in the app list, and determines its alphabetical order. Clearing the alias restores the installed app name.
 - Screen order and names, column counts, tile placement and options, base colors, and app aliases persist across app restarts.
 

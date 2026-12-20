@@ -51,13 +51,14 @@ internal fun BuiltInTile(
     colors: HomeColors,
     editing: Boolean,
     modifier: Modifier,
+    panelColor: Color = Color(tile.backgroundColor ?: colors.tile),
     onEdit: () -> Unit,
     onOpen: (TilePanelRequest) -> Unit,
 ) {
     var origin by remember { mutableStateOf(Rect.Zero) }
     val textColor = Color(tile.textColor ?: colors.text)
     val open: (Boolean) -> Unit = { inline ->
-        onOpen(TilePanelRequest(tile.content, { origin }, Color(tile.backgroundColor ?: colors.tile), textColor, inline))
+        onOpen(TilePanelRequest(tile.content, { origin }, panelColor, textColor, inline))
     }
     val bounds = modifier.onGloballyPositioned {
         origin = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))

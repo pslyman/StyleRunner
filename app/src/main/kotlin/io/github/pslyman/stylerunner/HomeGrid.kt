@@ -141,13 +141,14 @@ internal fun HomeGrid(
                                     }
                                 },
                             ) else Modifier
+                            val surface = colors.surfaceFor(tile, page, pitch, gap, direction)
                             val modifier = Modifier
                                 .offset(margin + pitch * tile.cell.column, pitch * (tile.cell.row - group.rows.first))
                                 .size(pitch * tile.columns - gap, pitch * tile.rows - gap)
                                 .then(drag)
                                 .alpha(if (moving?.tile?.cell == tile.cell) 0.45f else 1f)
                                 .clipToBounds()
-                                .background(Color(tile.backgroundColor ?: colors.tile))
+                                .then(surface.fill)
                             when (val item = tile.content) {
                                 is TileContent.Shortcut -> {
                                     val entry = entries[item.component]
@@ -163,6 +164,7 @@ internal fun HomeGrid(
                                 )
                                 is TileContent.StickyNote, TileContent.AllApps -> BuiltInTile(
                                     tile, store, colors, editing, modifier,
+                                    panelColor = surface.color,
                                     onEdit = { onEdit(tile) }, onOpen = onOpenPanel,
                                 )
                             }

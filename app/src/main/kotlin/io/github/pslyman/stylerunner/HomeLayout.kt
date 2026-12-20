@@ -177,6 +177,11 @@ class HomeStore(context: Context) {
         HomeColors(
             preferences.getInt("tileColor", DEFAULT_TILE_COLOR),
             preferences.getInt("textColor", DEFAULT_TEXT_COLOR),
+            TileGradient(
+                preferences.getBoolean("tileGradient", false),
+                preferences.getInt("tileGradientStart", GRADIENT_START),
+                preferences.getInt("tileGradientEnd", GRADIENT_END),
+            ),
         ),
     )
         private set
@@ -245,6 +250,9 @@ class HomeStore(context: Context) {
         preferences.edit {
             putInt("tileColor", updated.tile)
             putInt("textColor", updated.text)
+            putBoolean("tileGradient", updated.gradient.enabled)
+            putInt("tileGradientStart", updated.gradient.start)
+            putInt("tileGradientEnd", updated.gradient.end)
         }
         colors = updated
     }
@@ -323,7 +331,7 @@ class HomeStore(context: Context) {
     }
 }
 
-data class HomeColors(val tile: Int, val text: Int)
+data class HomeColors(val tile: Int, val text: Int, val gradient: TileGradient = TileGradient())
 
 data class DrawerSettings(val grid: Boolean, val autoKeyboard: Boolean)
 
