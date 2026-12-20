@@ -3,7 +3,7 @@ package io.github.pslyman.stylerunner
 import android.content.ComponentName
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
-import android.widget.ImageView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,7 +23,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -40,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -47,6 +49,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,9 +60,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 internal fun AppDrawer(
@@ -67,13 +70,11 @@ internal fun AppDrawer(
     aliases: Map<String, String>,
     settings: DrawerSettings,
     ready: Boolean,
-    onSettings: (DrawerSettings) -> Unit,
     onClose: () -> Unit,
-    onRename: (AppEntry) -> Unit,
+    onCustomize: (AppEntry) -> Unit,
     onOpen: (AppEntry, String, Rect?) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    var showOptions by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -98,9 +99,8 @@ internal fun AppDrawer(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = onClose) { Text(stringResource(R.string.home)) }
-            TextButton(onClick = { showOptions = true }) { Text(stringResource(R.string.drawer_options)) }
+        TextButton(onClick = onClose, modifier = Modifier.padding(horizontal = 12.dp)) {
+            Text(stringResource(R.string.home))
         }
         OutlinedTextField(
             value = query,
@@ -127,7 +127,7 @@ internal fun AppDrawer(
             AppCollection(
                 results, aliases, settings.grid, Modifier.weight(1f),
                 emptyMessage = if (search.isEmpty()) R.string.no_apps else R.string.no_search_results,
-                onRename = onRename,
+                onCustomize = onCustomize,
                 onChoose = { entry, bounds ->
                     focusManager.clearFocus()
                     keyboard?.hide()
@@ -136,22 +136,45 @@ internal fun AppDrawer(
             )
         }
     }
-    if (showOptions) {
-        AlertDialog(
-            onDismissRequest = { showOptions = false },
-            title = { Text(stringResource(R.string.drawer_options)) },
-            text = {
-                Column {
-                    ToggleOption(stringResource(R.string.app_icon_grid), settings.grid) {
-                        onSettings(settings.copy(grid = it))
-                    }
-                    ToggleOption(stringResource(R.string.auto_keyboard), settings.autoKeyboard) {
-                        onSettings(settings.copy(autoKeyboard = it))
+}
+
+@Composable
+internal fun FolderContents(
+    folder: TileContent.Folder,
+    entries: Map<ComponentName, AppEntry>,
+    aliases: Map<String, String>,
+    onClose: () -> Unit,
+    onOpen: (AppEntry, String, Rect) -> Unit,
+) {
+    val columns = folder.apps.size.coerceIn(2, 5)
+    Column(Modifier.width((columns * 76).dp + 24.dp).padding(12.dp)) {
+        Text(
+            folder.name, Modifier.padding(4.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (folder.apps.isEmpty()) {
+            Text(stringResource(R.string.empty_folder), Modifier.padding(4.dp))
+        } else {
+            LazyVerticalGrid(
+                GridCells.Adaptive(72.dp),
+                Modifier.weight(1f, fill = false).heightIn(max = 336.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(folder.apps, key = { it.component.flattenToString() }) { member ->
+                    val entry = entries[member.component]
+                    val label = aliases[member.component.flattenToString()] ?: entry?.label ?: member.label
+                    if (entry != null) {
+                        AppChoice(entry, label, true, null, null) { _, bounds -> onOpen(entry, label, bounds) }
+                    } else {
+                        Box(Modifier.heightIn(min = 96.dp).padding(6.dp), contentAlignment = Alignment.Center) {
+                            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showOptions = false }) { Text(stringResource(R.string.done)) } },
-        )
+            }
+        }
+        TextButton(onClick = onClose, Modifier.align(Alignment.End)) { Text(stringResource(R.string.done)) }
     }
 }
 
@@ -161,10 +184,12 @@ internal fun AppPicker(
     aliases: Map<String, String>,
     initialGrid: Boolean,
     onClose: () -> Unit,
+    multiple: Boolean = true,
+    initialSelection: List<ComponentName>? = null,
     onChoose: (List<AppEntry>) -> Unit,
 ) {
     var grid by remember { mutableStateOf(initialGrid) }
-    var chosen by remember { mutableStateOf<List<ComponentName>>(emptyList()) }
+    var chosen by remember { mutableStateOf(initialSelection.orEmpty()) }
     val entries = remember(apps) { apps.orEmpty().associateBy(AppEntry::component) }
     val available = chosen.mapNotNull(entries::get)
     AlertDialog(
@@ -176,16 +201,23 @@ internal fun AppPicker(
                 AppCollection(
                     apps, aliases, grid, Modifier.fillMaxWidth().heightIn(max = 330.dp),
                     chosen = chosen.toSet(),
+                    showListIcons = true,
                     onChoose = { entry, _ ->
-                        chosen = if (entry.component in chosen) chosen - entry.component else chosen + entry.component
+                        if (multiple) {
+                            chosen = if (entry.component in chosen) chosen - entry.component else chosen + entry.component
+                        } else onChoose(listOf(entry))
                     },
                 )
             }
         },
         confirmButton = {
-            TextButton(enabled = available.isNotEmpty(), onClick = { onChoose(available) }) {
+            if (multiple) TextButton(
+                enabled = available.isNotEmpty() || (initialSelection != null && apps != null),
+                onClick = { onChoose(available) },
+            ) {
                 Text(
-                    if (available.size <= 1) stringResource(R.string.next)
+                    if (initialSelection != null) stringResource(R.string.done)
+                    else if (available.size <= 1) stringResource(R.string.next)
                     else pluralStringResource(R.plurals.add_apps, available.size, available.size),
                 )
             }
@@ -202,7 +234,8 @@ private fun AppCollection(
     modifier: Modifier,
     emptyMessage: Int = R.string.no_apps,
     chosen: Set<ComponentName>? = null,
-    onRename: ((AppEntry) -> Unit)? = null,
+    showListIcons: Boolean = false,
+    onCustomize: ((AppEntry) -> Unit)? = null,
     onChoose: (AppEntry, Rect) -> Unit,
 ) {
     if (apps.isNullOrEmpty()) {
@@ -212,13 +245,16 @@ private fun AppCollection(
     } else if (grid) {
         LazyVerticalGrid(GridCells.Adaptive(76.dp), modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             items(apps, key = { it.component.flattenToString() }) { entry ->
-                AppChoice(entry, entry.displayName(aliases), true, chosen, onRename, onChoose)
+                AppChoice(entry, entry.displayName(aliases), true, chosen, onCustomize, onChoose = onChoose)
             }
         }
     } else {
         LazyColumn(modifier) {
             items(apps, key = { it.component.flattenToString() }) { entry ->
-                AppChoice(entry, entry.displayName(aliases), false, chosen, onRename, onChoose)
+                AppChoice(
+                    entry, entry.displayName(aliases), false, chosen, onCustomize,
+                    showListIcon = showListIcons, onChoose = onChoose,
+                )
             }
         }
     }
@@ -230,29 +266,43 @@ private fun AppChoice(
     label: String,
     grid: Boolean,
     chosen: Set<ComponentName>?,
-    onRename: ((AppEntry) -> Unit)?,
+    onCustomize: ((AppEntry) -> Unit)?,
+    showListIcon: Boolean = false,
     onChoose: (AppEntry, Rect) -> Unit,
 ) {
     val bounds = remember { Rect() }
     val selected = chosen?.contains(entry.component)
-    val renameLabel = stringResource(R.string.rename_app)
+    val customizeLabel = stringResource(R.string.customize_app)
+    val labelScale = LocalAppearanceStore.current.fontSizes.appLabels
     val modifier = Modifier.fillMaxWidth().screenBounds(bounds)
         .background(if (selected == true) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
         .semantics { if (selected != null) this.selected = selected }
         .combinedClickable(
             role = Role.Button,
-            onLongClickLabel = if (onRename != null) renameLabel else null,
-            onLongClick = onRename?.let { { it(entry) } },
+            onLongClickLabel = if (onCustomize != null) customizeLabel else null,
+            onLongClick = onCustomize?.let { { it(entry) } },
             onClick = { onChoose(entry, bounds) },
         )
     if (grid) {
         Column(
-            modifier.heightIn(min = 92.dp).padding(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+            modifier.heightIn(min = 96.dp).padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            AppIcon(entry, label, Modifier.size(36.dp))
-            Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.labelMedium)
+            AppIcon(entry, label, Modifier.size(48.dp))
+            Text(
+                label, Modifier.fillMaxWidth(),
+                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium.scaledBy(labelScale),
+            )
+        }
+    } else if (showListIcon) {
+        Row(
+            modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AppIcon(entry, label, Modifier.size(28.dp))
+            Text(label, style = MaterialTheme.typography.titleMedium.scaledBy(labelScale))
         }
     } else {
         Text(label, modifier.padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.titleMedium)
@@ -260,13 +310,45 @@ private fun AppChoice(
 }
 
 @Composable
-internal fun AppIcon(entry: AppEntry?, label: String, modifier: Modifier, color: Color = Color.Unspecified) {
-    val icon by produceState<Drawable?>(null, entry) {
-        value = withContext(Dispatchers.IO) { entry?.activity?.getIcon(0) }
+internal fun rememberAppIcon(entry: AppEntry?, component: ComponentName? = entry?.component): Drawable? {
+    val store = LocalAppearanceStore.current
+    val pack = LocalIconPack.current
+    val resources = LocalResources.current
+    val key = component?.flattenToString()
+    val legacy = store.customIcons[key]
+    val override = store.packedIcons[key]?.let(PackedIcon::decode)
+    val icon by produceState<Drawable?>(null, entry, component, legacy, override, pack, resources) {
+        value = withContext(Dispatchers.IO) {
+            override?.let { store.iconPacks.getIcon(it) }
+                ?: legacy?.let { store.images.loadMaskedIcon(it, resources) }
+                ?: component?.let { pack?.getIcon(it) }
+                ?: entry?.activity?.getIcon(0)
+        }
     }
-    val drawable = icon
-    if (drawable != null) {
-        AndroidView(factory = { ImageView(it) }, modifier = modifier, update = { it.setImageDrawable(drawable) })
+    return icon
+}
+
+@Composable
+internal fun AppIcon(entry: AppEntry?, label: String, modifier: Modifier) {
+    AppIcon(rememberAppIcon(entry), label, modifier)
+}
+
+@Composable
+internal fun AppIcon(icon: Drawable?, label: String, modifier: Modifier, color: Color = Color.Unspecified) {
+    if (icon != null) {
+        Canvas(modifier) {
+            if (size.isEmpty()) return@Canvas
+            val intrinsicWidth = icon.intrinsicWidth.takeIf { it > 0 }?.toFloat() ?: size.width
+            val intrinsicHeight = icon.intrinsicHeight.takeIf { it > 0 }?.toFloat() ?: size.height
+            val scale = minOf(size.width / intrinsicWidth, size.height / intrinsicHeight)
+            val left = (size.width - intrinsicWidth * scale) / 2f
+            val top = (size.height - intrinsicHeight * scale) / 2f
+            icon.setBounds(
+                left.roundToInt(), top.roundToInt(),
+                (size.width - left).roundToInt(), (size.height - top).roundToInt(),
+            )
+            drawIntoCanvas { icon.draw(it.nativeCanvas) }
+        }
     } else {
         Box(modifier, contentAlignment = Alignment.Center) { Text(label.take(1), color = color) }
     }

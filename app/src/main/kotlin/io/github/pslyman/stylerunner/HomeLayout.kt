@@ -2,11 +2,15 @@ package io.github.pslyman.stylerunner
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -16,6 +20,7 @@ import kotlin.math.abs
 internal const val START_PAGE_ID = "start"
 internal const val DEFAULT_TILE_COLOR = 0xFF12645B.toInt()
 internal const val DEFAULT_TEXT_COLOR = 0xFFF0ECEC.toInt()
+internal const val DEFAULT_BACKGROUND_COLOR = 0xFF0E1012.toInt()
 
 data class Cell(val column: Int, val row: Int)
 
@@ -55,12 +60,18 @@ sealed interface TileContent {
         val widgetId: Int,
         val label: String,
         val zeroPadding: Boolean,
+        val launchAppOnTap: Boolean = false,
+        val provider: ComponentName? = null,
     ) : TileContent
 
     data class StickyNote(val id: String) : TileContent
 
+    data class Folder(val name: String, val apps: List<FolderApp>) : TileContent
+
     data object AllApps : TileContent
 }
+
+data class FolderApp(val component: ComponentName, val label: String)
 
 data class Tile(
     val cell: Cell,
@@ -101,11 +112,7 @@ data class HomePage(
 
     fun withTile(tile: Tile, replace: Boolean = false): HomePage? {
         val original = tiles.find { it.cell == tile.cell }
-        if (replace) {
-            original ?: return null
-            val resizableFolder = original.content == TileContent.AllApps && tile.content == TileContent.AllApps
-            if (!resizableFolder && original.columns != tile.columns) return null
-        }
+        if (replace && original == null) return null
         if (!canPlace(tile.region, replacing = tile.cell.takeIf { replace })) return null
         val updated = if (replace) tiles.map { if (it.cell == tile.cell) tile else it } else tiles + tile
         return copy(tiles = updated)
@@ -160,17 +167,78 @@ data class HomePage(
 }
 
 class HomeStore(context: Context) {
-    private val preferences = context.getSharedPreferences("home", Context.MODE_PRIVATE)
-    private val notePreferences = context.getSharedPreferences("notes", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences("home", Context.MODE_PRIVATE).apply {
+        if (!getBoolean("notesMigrated", false)) {
+            val oldNotes = context.getSharedPreferences("notes", Context.MODE_PRIVATE).all
+            edit {
+                for ((id, text) in oldNotes) if (text is String) putString("note.$id", text)
+                putBoolean("notesMigrated", true)
+            }
+        }
+    }
     private val noteStates = mutableMapOf<String, MutableState<String>>()
+    internal val images = AppearanceImages(context.applicationContext)
+    internal val iconPacks = IconPacks(context.packageManager)
+    internal val configuration = HomeConfiguration(context.contentResolver, preferences, images)
     var pages by mutableStateOf(
         load() ?: listOf(HomePage(START_PAGE_ID, 1, tiles = listOf(Tile(Cell(0, 0), TileContent.AllApps)))),
     )
         private set
-    var aliases by mutableStateOf(loadAliases())
+    var aliases by mutableStateOf(loadStringMap("aliases"))
+        private set
+    internal var customIcons by mutableStateOf(loadStringMap("customIcons"))
+        private set
+    internal var packedIcons by mutableStateOf(loadStringMap("packedIcons"))
+        private set
+    internal var hiddenApps by mutableStateOf(loadStringMap("hiddenApps"))
+        private set
+    internal var gestures by mutableStateOf(HomeGesture.entries.associateWith { gesture ->
+        val key = "gesture.${gesture.name}"
+        val action = GestureAction.entries.find { it.name == preferences.getString(key, null) } ?: gesture.defaultAction
+        val target = preferences.getString("$key.app", null)?.let(ComponentName::unflattenFromString)
+        if (action == GestureAction.APP && target == null) GestureBinding(gesture.defaultAction)
+        else GestureBinding(action, target.takeIf { action == GestureAction.APP })
+    })
+        private set
+    internal var tileCornerRadius by mutableIntStateOf(preferences.getInt("tileCornerRadius", 0).coerceIn(0, 32))
+        private set
+    internal var iconPackPackage by mutableStateOf(preferences.getString("iconPack", null))
+        private set
+    internal var background by mutableStateOf(
+        HomeBackground(preferences.getInt("backgroundColor", DEFAULT_BACKGROUND_COLOR), preferences.getString("backgroundImage", null)),
+    )
+        private set
+    private var localWallpaperId by mutableStateOf(
+        if (preferences.contains("localWallpaperId")) preferences.getInt("localWallpaperId", -1) else null,
+    )
+    internal val usesSystemWallpaper get() = localWallpaperId == null
+    internal var fontSizes by mutableStateOf(
+        FontSizes(
+            notes = preferences.getInt("noteFontScale", 100).coerceIn(75, 150),
+            appLabels = preferences.getInt("appLabelFontScale", 100).coerceIn(75, 150),
+        ),
+    )
+        private set
+    internal var importingImage by mutableStateOf(false)
+        private set
+    var showScreenHeaders by mutableStateOf(preferences.getBoolean("showScreenHeaders", true))
+        private set
+    var tileLabelPosition by mutableStateOf(
+        TileLabelPosition.entries.find { it.name == preferences.getString("tileLabelPosition", null) }
+            ?: TileLabelPosition.BOTTOM_LEFT,
+    )
         private set
     var drawerSettings by mutableStateOf(
         DrawerSettings(preferences.getBoolean("drawerGrid", false), preferences.getBoolean("drawerKeyboard", false)),
+    )
+        private set
+    var motionSettings by mutableStateOf(
+        MotionSettings(
+            bendTiles = preferences.getBoolean("bendTiles", true),
+            launch = TileLaunch.available.find { it.name == preferences.getString("tileLaunch", null) }
+                ?: TileLaunch.TILE_FEEDBACK,
+            returnToTile = preferences.getBoolean("returnToTile", true),
+        ),
     )
         private set
     var colors by mutableStateOf(
@@ -257,6 +325,117 @@ class HomeStore(context: Context) {
         colors = updated
     }
 
+    internal fun updateFontSizes(updated: FontSizes) {
+        preferences.edit {
+            putInt("noteFontScale", updated.notes)
+            putInt("appLabelFontScale", updated.appLabels)
+        }
+        fontSizes = updated
+    }
+
+    internal fun setBackgroundColor(color: Int) = updateBackground(HomeBackground(color))
+
+    internal fun refreshSystemWallpaper() {
+        if (localWallpaperId?.let { it != images.systemWallpaperId() } == true) useSystemWallpaper()
+    }
+
+    internal fun useSystemWallpaper() {
+        preferences.edit { remove("localWallpaperId") }
+        localWallpaperId = null
+    }
+
+    internal fun useLocalBackground() {
+        val id = images.systemWallpaperId()
+        preferences.edit { putInt("localWallpaperId", id) }
+        localWallpaperId = id
+    }
+
+    internal fun setAppIcon(component: ComponentName, icon: PackedIcon?) {
+        val key = component.flattenToString()
+        val legacy = customIcons[key]
+        val updated = if (icon == null) packedIcons - key else packedIcons + (key to icon.encode())
+        preferences.edit {
+            putString("packedIcons", JSONObject(updated).toString())
+            if (legacy != null) putString("customIcons", JSONObject(customIcons - key).toString())
+        }
+        packedIcons = updated
+        if (legacy != null) {
+            customIcons = customIcons - key
+            images.remove(legacy)
+        }
+    }
+
+    internal fun setIconPack(packageName: String?) {
+        preferences.edit { putString("iconPack", packageName) }
+        iconPackPackage = packageName
+    }
+
+    internal fun setTileCornerRadius(radius: Int) {
+        val updated = radius.coerceIn(0, 32)
+        preferences.edit { putInt("tileCornerRadius", updated) }
+        tileCornerRadius = updated
+    }
+
+    internal fun setAppHidden(key: String, label: String?) {
+        val updated = if (label == null) hiddenApps - key else hiddenApps + (key to label)
+        preferences.edit { putString("hiddenApps", JSONObject(updated).toString()) }
+        hiddenApps = updated
+    }
+
+    internal fun setGesture(gesture: HomeGesture, binding: GestureBinding) {
+        val key = "gesture.${gesture.name}"
+        preferences.edit {
+            putString(key, binding.action.name)
+            putString("$key.app", binding.component?.flattenToString())
+        }
+        gestures = gestures + (gesture to binding)
+    }
+
+    internal suspend fun importBackground(uri: Uri): Boolean {
+        if (importingImage) return false
+        importingImage = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val id = images.import(uri, 2560) ?: return@withContext false
+                var retained = false
+                try {
+                    withContext(Dispatchers.Main) {
+                        updateBackground(background.copy(image = id))
+                        retained = true
+                    }
+                    true
+                } finally {
+                    if (!retained) images.remove(id)
+                }
+            }
+        } finally {
+            importingImage = false
+        }
+    }
+
+    private fun updateBackground(updated: HomeBackground) {
+        val oldImage = background.image
+        val wallpaperId = images.systemWallpaperId()
+        preferences.edit {
+            putInt("backgroundColor", updated.color)
+            putString("backgroundImage", updated.image)
+            putInt("localWallpaperId", wallpaperId)
+        }
+        background = updated
+        localWallpaperId = wallpaperId
+        if (oldImage != updated.image) images.remove(oldImage)
+    }
+
+    fun updateScreenHeaders(visible: Boolean) {
+        preferences.edit { putBoolean("showScreenHeaders", visible) }
+        showScreenHeaders = visible
+    }
+
+    fun updateTileLabelPosition(position: TileLabelPosition) {
+        preferences.edit { putString("tileLabelPosition", position.name) }
+        tileLabelPosition = position
+    }
+
     fun updateDrawerSettings(updated: DrawerSettings) {
         preferences.edit {
             putBoolean("drawerGrid", updated.grid)
@@ -265,37 +444,37 @@ class HomeStore(context: Context) {
         drawerSettings = updated
     }
 
+    fun updateMotionSettings(updated: MotionSettings) {
+        preferences.edit {
+            putBoolean("bendTiles", updated.bendTiles)
+            putString("tileLaunch", updated.launch.name)
+            putBoolean("returnToTile", updated.returnToTile)
+        }
+        motionSettings = updated
+    }
+
     fun noteText(id: String) = noteState(id).value
 
     fun writeNote(id: String, text: String) {
         val state = noteState(id)
         if (state.value == text) return
         state.value = text
-        notePreferences.edit { putString(id, text) }
+        preferences.edit { putString("note.$id", text) }
     }
 
     private fun noteState(id: String) = noteStates.getOrPut(id) {
-        mutableStateOf(notePreferences.getString(id, "").orEmpty())
+        mutableStateOf(preferences.getString("note.$id", "").orEmpty())
     }
 
     private fun forgetNote(tile: Tile) {
         val note = tile.content as? TileContent.StickyNote ?: return
-        notePreferences.edit { remove(note.id) }
+        preferences.edit { remove("note.${note.id}") }
         noteStates.remove(note.id)
     }
 
     private fun save(updated: List<HomePage>, names: Map<String, String> = aliases) {
-        val array = JSONArray(updated.map { page ->
-            JSONObject()
-                .put("id", page.id)
-                .put("number", page.number)
-                .put("columns", page.columns)
-                .put("tiles", JSONArray(page.tiles.map(Tile::toJson)))
-                .put("name", page.name)
-                .put("rows", page.rowCount)
-        })
         preferences.edit {
-            putString("pages", array.toString())
+            putString("pages", pagesToJson(updated).toString())
             if (names != aliases) putString("aliases", JSONObject(names).toString())
         }
         pages = updated
@@ -305,26 +484,14 @@ class HomeStore(context: Context) {
     private fun load(): List<HomePage>? {
         val value = preferences.getString("pages", null) ?: return null
         return try {
-            val array = JSONArray(value)
-            List(array.length()) { index ->
-                val page = array.getJSONObject(index)
-                val tiles = page.getJSONArray("tiles")
-                HomePage(
-                    id = page.getString("id"),
-                    number = page.getInt("number"),
-                    columns = page.getInt("columns"),
-                    tiles = List(tiles.length()) { tileFromJson(tiles.getJSONObject(it)) },
-                    name = page.optString("name").takeIf { it.isNotBlank() },
-                    rowCount = page.optInt("rows").takeIf { it > 0 },
-                )
-            }.takeIf { it.isNotEmpty() }
+            pagesFromJson(JSONArray(value)).takeIf { it.isNotEmpty() }
         } catch (_: JSONException) {
             null
         }
     }
 
-    private fun loadAliases(): Map<String, String> = try {
-        val data = JSONObject(preferences.getString("aliases", "{}") ?: "{}")
+    private fun loadStringMap(key: String): Map<String, String> = try {
+        val data = JSONObject(preferences.getString(key, "{}") ?: "{}")
         data.keys().asSequence().associateWith(data::getString)
     } catch (_: JSONException) {
         emptyMap()
@@ -333,12 +500,38 @@ class HomeStore(context: Context) {
 
 data class HomeColors(val tile: Int, val text: Int, val gradient: TileGradient = TileGradient())
 
+internal data class HomeBackground(val color: Int, val image: String? = null)
+internal data class FontSizes(val notes: Int = 100, val appLabels: Int = 100)
+
 data class DrawerSettings(val grid: Boolean, val autoKeyboard: Boolean)
 
 private fun Map<String, String>.withAlias(component: ComponentName, name: String): Map<String, String> {
     val key = component.flattenToString()
     val alias = name.trim()
     return if (alias.isEmpty()) this - key else this + (key to alias)
+}
+
+internal fun pagesToJson(pages: List<HomePage>): JSONArray = JSONArray(pages.map { page ->
+    JSONObject()
+        .put("id", page.id)
+        .put("number", page.number)
+        .put("columns", page.columns)
+        .put("tiles", JSONArray(page.tiles.map(Tile::toJson)))
+        .put("name", page.name)
+        .put("rows", page.rowCount)
+})
+
+internal fun pagesFromJson(array: JSONArray): List<HomePage> = List(array.length()) { index ->
+    val page = array.getJSONObject(index)
+    val tiles = page.getJSONArray("tiles")
+    HomePage(
+        id = page.getString("id"),
+        number = page.getInt("number"),
+        columns = page.getInt("columns"),
+        tiles = List(tiles.length()) { tileFromJson(tiles.getJSONObject(it)) },
+        name = page.optString("name").takeIf { it.isNotBlank() },
+        rowCount = page.optInt("rows").takeIf { it > 0 },
+    )
 }
 
 internal fun Tile.toJson(): JSONObject = JSONObject()
@@ -360,7 +553,14 @@ internal fun Tile.toJson(): JSONObject = JSONObject()
                 put("label", item.label)
                 put("widgetId", item.widgetId)
                 put("zeroPadding", item.zeroPadding)
+                put("launchAppOnTap", item.launchAppOnTap)
+                put("provider", item.provider?.flattenToString())
             }
+            is TileContent.Folder -> put("folder", JSONObject()
+                .put("name", item.name)
+                .put("apps", JSONArray(item.apps.map {
+                    JSONObject().put("component", it.component.flattenToString()).put("label", it.label)
+                })))
             is TileContent.StickyNote -> put("noteId", item.id)
             TileContent.AllApps -> put("allApps", true)
         }
@@ -370,8 +570,22 @@ internal fun tileFromJson(value: JSONObject): Tile {
     val content = when {
         value.has("noteId") -> TileContent.StickyNote(value.getString("noteId"))
         value.optBoolean("allApps") -> TileContent.AllApps
+        value.has("folder") -> {
+            val folder = value.getJSONObject("folder")
+            val apps = folder.getJSONArray("apps")
+            TileContent.Folder(folder.getString("name"), List(apps.length()) { index ->
+                val app = apps.getJSONObject(index)
+                FolderApp(
+                    ComponentName.unflattenFromString(app.getString("component"))
+                        ?: throw JSONException("Invalid folder app component"),
+                    app.getString("label"),
+                )
+            })
+        }
         value.has("widgetId") -> TileContent.Widget(
             value.getInt("widgetId"), value.getString("label"), value.getBoolean("zeroPadding"),
+            value.optBoolean("launchAppOnTap"),
+            value.optString("provider").let(ComponentName::unflattenFromString),
         )
         else -> {
             val component = ComponentName.unflattenFromString(value.getString("component"))

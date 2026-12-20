@@ -15,8 +15,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.util.SizeF
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.Toast
 import org.json.JSONObject
@@ -41,7 +43,7 @@ internal class HomeWidgets(
         val provider = state?.getString("widget.provider")?.let(ComponentName::unflattenFromString)
         val tile = state?.getString("widget.tile")
         if (pageId != null && provider != null && tile != null) {
-            pending = PendingWidget(pageId, provider, tileFromJson(JSONObject(tile)))
+            pending = PendingWidget(pageId, provider, tileFromJson(JSONObject(tile)), state.getBoolean("widget.replacing"))
         }
         val retained = store.pages.flatMap { it.tiles }
             .mapNotNull { (it.content as? TileContent.Widget)?.widgetId }
@@ -54,6 +56,7 @@ internal class HomeWidgets(
         state.putString("widget.page", widget.pageId)
         state.putString("widget.provider", widget.provider.flattenToString())
         state.putString("widget.tile", widget.tile.toJson().toString())
+        state.putBoolean("widget.replacing", widget.replacing)
     }
 
     fun start() = host.startListening()
@@ -75,7 +78,7 @@ internal class HomeWidgets(
                 }
                 WidgetChoice(info, info.loadLabel(packages), name)
             }
-            .sortedWith(compareBy<WidgetChoice, String>(collator) { it.label }.thenBy { it.providerName })
+            .sortedWith(compareBy<WidgetChoice, String>(collator) { it.providerName }.thenBy(collator) { it.label })
     }
 
     fun preview(choice: WidgetChoice): WidgetPreview {
@@ -99,10 +102,11 @@ internal class HomeWidgets(
         )
     }
 
-    fun add(
+    private fun add(
         pageId: String,
         choice: WidgetChoice,
         placement: Tile,
+        replacing: Boolean,
     ) {
         if (pending != null) {
             Toast.makeText(activity, R.string.widget_pending, Toast.LENGTH_SHORT).show()
@@ -110,8 +114,8 @@ internal class HomeWidgets(
         }
         val id = host.allocateAppWidgetId()
         val provider = choice.info.provider
-        val tile = placement.copy(content = (placement.content as TileContent.Widget).copy(widgetId = id))
-        pending = PendingWidget(pageId, provider, tile)
+        val tile = placement.copy(content = (placement.content as TileContent.Widget).copy(widgetId = id, provider = provider))
+        pending = PendingWidget(pageId, provider, tile, replacing)
         try {
             if (manager.bindAppWidgetIdIfAllowed(id, provider)) {
                 configureOrPlace()
@@ -128,6 +132,15 @@ internal class HomeWidgets(
         } catch (_: SecurityException) {
             cancel(unavailable = true)
         }
+    }
+
+    fun add(pageId: String, choice: WidgetChoice, placement: Tile) = add(pageId, choice, placement, replacing = false)
+
+    fun reconnect(pageId: String, tile: Tile) {
+        val item = tile.content as TileContent.Widget
+        val choice = available().firstOrNull { it.info.provider == item.provider }
+        if (choice == null) Toast.makeText(activity, R.string.widget_unavailable, Toast.LENGTH_SHORT).show()
+        else add(pageId, choice, tile, replacing = true)
     }
 
     fun onBindResult(resultCode: Int) {
@@ -162,7 +175,11 @@ internal class HomeWidgets(
 
     private fun place() {
         val widget = pending ?: return
-        if (store.putTile(widget.pageId, widget.tile)) {
+        val matchesPlaceholder = !widget.replacing || store.pages.find { it.id == widget.pageId }?.tiles?.any {
+            val item = it.content as? TileContent.Widget
+            it.cell == widget.tile.cell && item?.widgetId == 0 && item.provider == widget.provider
+        } == true
+        if (matchesPlaceholder && store.putTile(widget.pageId, widget.tile, replace = widget.replacing)) {
             pending = null
         } else {
             cancel(unavailable = true)
@@ -178,14 +195,54 @@ internal class HomeWidgets(
         }
     }
 
-    fun remove(id: Int) = host.deleteAppWidgetId(id)
+    fun remove(id: Int) {
+        if (id > 0) host.deleteAppWidgetId(id)
+    }
 
     fun createView(context: Context, id: Int): AppWidgetHostView? {
         val info = manager.getAppWidgetInfo(id) ?: return null
         return host.createView(context, id, info)
     }
 
-    private data class PendingWidget(val pageId: String, val provider: ComponentName, val tile: Tile) {
+    fun provider(id: Int): ComponentName? = if (id > 0) manager.getAppWidgetInfo(id)?.provider else null
+
+    fun portablePages(pages: List<HomePage>) = pages.map { page ->
+        page.copy(tiles = page.tiles.map { tile ->
+            val widget = tile.content as? TileContent.Widget
+            if (widget == null) tile else tile.copy(
+                content = widget.copy(widgetId = 0, provider = widget.provider ?: provider(widget.widgetId)),
+            )
+        })
+    }
+
+    fun restoreAvailableWidgets() {
+        val installed = manager.getInstalledProvidersForProfile(Process.myUserHandle()).associateBy { it.provider }
+        for (page in store.pages) for (tile in page.tiles) {
+            val widget = tile.content as? TileContent.Widget ?: continue
+            if (widget.widgetId != 0) continue
+            val info = installed[widget.provider] ?: continue
+            val optional = Build.VERSION.SDK_INT >= 31 &&
+                info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0
+            if (info.configure != null && !optional) continue
+            val id = host.allocateAppWidgetId()
+            var retained = false
+            try {
+                retained = manager.bindAppWidgetIdIfAllowed(id, info.provider) &&
+                    store.putTile(page.id, tile.copy(content = widget.copy(widgetId = id)), replace = true)
+            } catch (_: SecurityException) {
+                // Other widgets remain available to set up manually.
+            } finally {
+                if (!retained) host.deleteAppWidgetId(id)
+            }
+        }
+    }
+
+    fun providerApp(widget: TileContent.Widget): ComponentName? {
+        val provider = widget.provider ?: provider(widget.widgetId) ?: return null
+        return activity.packageManager.getLaunchIntentForPackage(provider.packageName)?.component
+    }
+
+    private data class PendingWidget(val pageId: String, val provider: ComponentName, val tile: Tile, val replacing: Boolean) {
         val id get() = (tile.content as TileContent.Widget).widgetId
     }
 }
@@ -219,6 +276,7 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
         // RemoteViews can give their root a fixed or wrap-content size. The host owns the tile bounds.
         view.layoutParams.width = MATCH_PARENT
         view.layoutParams.height = MATCH_PARENT
+        (view.layoutParams as? FrameLayout.LayoutParams)?.gravity = Gravity.CENTER
     }
 
     private fun applyWidgetPadding() {

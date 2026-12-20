@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,30 +57,37 @@ internal fun TilePanel(
     request: TilePanelRequest,
     visible: Boolean,
     onClosed: () -> Unit,
+    onDismiss: () -> Unit = {},
     drawer: @Composable (Boolean) -> Unit,
 ) {
     val expanded = remember(request) { Animatable(0f) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var ready by remember(request) { mutableStateOf(false) }
     val closed by rememberUpdatedState(onClosed)
-    val title = stringResource(R.string.all_apps)
+    val folder = request.content as? TileContent.Folder
+    val title = folder?.name ?: stringResource(R.string.all_apps)
+    val dismiss by rememberUpdatedState(onDismiss)
     val background = MaterialTheme.colorScheme.background
 
     LaunchedEffect(request, visible) {
         ready = false
-        expanded.animateTo(if (visible) 1f else 0f, tween(260, easing = FastOutSlowInEasing))
+        expanded.animateTo(if (visible) 1f else 0f, tween(325, easing = FastOutSlowInEasing))
         if (visible) ready = true else closed()
     }
 
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures {} },
+            Modifier.fillMaxSize()
+                .drawBehind { if (folder != null) drawRect(Color.Black, alpha = 0.55f * expanded.value) }
+                .pointerInput(Unit) { detectTapGestures { dismiss() } },
         )
         Box(
-            Modifier.fillMaxSize().align(Alignment.Center).onGloballyPositioned { origin = it.positionInRoot() },
+            Modifier.align(Alignment.Center)
+                .then(if (folder == null) Modifier.fillMaxSize() else Modifier.padding(horizontal = 24.dp))
+                .onGloballyPositioned { origin = it.positionInRoot() },
         ) {
             Box(
-                Modifier.matchParentSize()
+                (if (folder == null) Modifier.fillMaxSize() else Modifier)
                     .graphicsLayer {
                         val source = request.origin()
                         val remaining = 1f - expanded.value
@@ -88,8 +97,12 @@ internal fun TilePanel(
                             translationY = (source.top - origin.y) * remaining
                             scaleX = 1f + (source.width / size.width - 1f) * remaining
                             scaleY = 1f + (source.height / size.height - 1f) * remaining
-                        }
-                        clip = true
+                         } else {
+                             translationY = 32.dp.toPx() * remaining
+                             alpha = expanded.value
+                         }
+                         shape = RoundedCornerShape(request.cornerRadius * remaining)
+                         clip = true
                     }
                     .drawBehind { drawRect(lerp(request.background, background, expanded.value)) }
                     .pointerInput(Unit) { detectTapGestures {} }
@@ -97,7 +110,7 @@ internal fun TilePanel(
             ) {
                 // Let the tile surface move first so text stays legible as the panel opens.
                 Box(
-                    Modifier.fillMaxSize().graphicsLayer {
+                    (if (folder == null) Modifier.fillMaxSize() else Modifier).graphicsLayer {
                         alpha = ((expanded.value - 0.4f) / 0.6f).coerceIn(0f, 1f)
                     },
                 ) {
@@ -127,7 +140,8 @@ internal fun NotePanel(
     val closed by rememberUpdatedState(onClosed)
     val dismiss by rememberUpdatedState(onClose)
     val text = store.noteText(note.id)
-    val compact = MaterialTheme.typography.bodySmall.copy(color = request.text)
+    val fontScale = store.fontSizes.notes
+    val compact = MaterialTheme.typography.bodySmall.scaledBy(fontScale).copy(color = request.text)
     val start = request.origin()
     val padding = with(LocalDensity.current) { inset.roundToPx() * 2 }
     val overflow = if (!expanded && visible) noteOverflows(
@@ -143,7 +157,7 @@ internal fun NotePanel(
     }
     LaunchedEffect(visible, expanded) {
         val target = if (visible && expanded) 1f else 0f
-        if (progress.value != target) progress.animateTo(target, tween(260, easing = FastOutSlowInEasing))
+        if (progress.value != target) progress.animateTo(target, tween(325, easing = FastOutSlowInEasing))
         if (!visible) closed()
     }
     val title = stringResource(R.string.sticky_note)
@@ -158,8 +172,9 @@ internal fun NotePanel(
                     val right = constraints.maxWidth - safe.getRight(this, layoutDirection) - edge
                     val top = safe.getTop(this)
                     val bottom = (constraints.maxHeight - safe.getBottom(this)).coerceAtLeast(top + 1)
-                    val targetHeight = ((bottom - top) * 0.82f).roundToInt().coerceAtLeast(1)
-                    val targetY = top + (bottom - top - targetHeight) / 2
+                    val verticalMargin = edge.coerceAtMost((bottom - top - 1) / 2)
+                    val targetHeight = bottom - top - verticalMargin * 2
+                    val targetY = top + verticalMargin
                     val source = request.origin()
                     val compactHeight = source.height.roundToInt().coerceIn(1, bottom - top)
                     val compactY = source.top.roundToInt().coerceIn(top, bottom - compactHeight)
@@ -170,7 +185,7 @@ internal fun NotePanel(
                     layout(constraints.maxWidth, constraints.maxHeight) {
                         child.place(lerp(source.left.roundToInt(), left, fraction), lerp(compactY, targetY, fraction))
                     }
-                }.background(request.background).pointerInput(Unit) { detectTapGestures {} }
+                 }.clip(RoundedCornerShape(request.cornerRadius)).background(request.background).pointerInput(Unit) { detectTapGestures {} }
                     .semantics { paneTitle = title }.padding(inset),
             ) {
                 if (showHeader) {
@@ -182,7 +197,7 @@ internal fun NotePanel(
                 // Keep the same text field and its IME connection throughout the resize.
                 NoteInput(
                     text, { store.writeNote(note.id, it) },
-                    if (showHeader) MaterialTheme.typography.bodyLarge.copy(color = request.text) else compact,
+                    if (showHeader) MaterialTheme.typography.bodyLarge.scaledBy(fontScale).copy(color = request.text) else compact,
                     Modifier.weight(1f).fillMaxWidth().focusRequester(focus),
                 )
             }

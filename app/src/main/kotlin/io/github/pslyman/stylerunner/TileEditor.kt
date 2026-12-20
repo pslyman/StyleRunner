@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -75,6 +74,7 @@ internal fun TileEditor(
     val builtIn = pickedBuiltIn
     when {
         tile != null && current is TileContent.Shortcut -> ShortcutOptions(
+            page = page,
             initial = tile,
             appName = apps?.find { it.component == current.component }?.label ?: current.label,
             alias = aliases[current.component.flattenToString()].orEmpty(),
@@ -82,12 +82,24 @@ internal fun TileEditor(
             onClose = onClose,
             onRemove = { onRemove(tile) },
             onSave = onSave,
+            iconOptions = {
+                AppIconOptions(current.component, apps?.find { it.component == current.component }, current.label)
+            },
+        )
+        current is TileContent.Folder || builtIn is TileContent.Folder -> FolderOptions(
+            page,
+            tile ?: Tile(cell, checkNotNull(builtIn), region?.columns ?: 1, region?.rows ?: 1),
+            apps, aliases, appGrid, onClose,
+            onRemove = tile?.let { { onRemove(it) } },
+            onSave = { onSave(it, null) },
         )
         tile != null && current != null -> WidgetOptions(
-            page, tile, colors, canChangeWidth = current == TileContent.AllApps, canChangeHeight = true, onClose,
+            page, tile, colors, onClose,
+            canLaunchProvider = current is TileContent.Widget && widgets.providerApp(current) != null,
             onRemove = { onRemove(tile) }, onSave = { onSave(it, null) },
         )
         app != null -> ShortcutOptions(
+            page = page,
             initial = Tile(
                 cell, TileContent.Shortcut(app.component, app.label, showLabel = true),
                 columns = region?.columns ?: 1, rows = region?.rows ?: 1,
@@ -97,10 +109,13 @@ internal fun TileEditor(
             colors = colors,
             onClose = onClose,
             onSave = onSave,
+            iconOptions = { AppIconOptions(app.component, app, app.label) },
         )
         widget != null || builtIn != null -> {
             val initial = remember(widget, builtIn, page, cell, region) {
-                val content = builtIn ?: TileContent.Widget(-1, checkNotNull(widget).label, zeroPadding = false)
+                val content = builtIn ?: checkNotNull(widget).let {
+                    TileContent.Widget(0, it.label, zeroPadding = false, provider = it.info.provider)
+                }
                 if (region != null) {
                     Tile(cell, content, region.columns, region.rows)
                 } else if (content == TileContent.AllApps) {
@@ -111,7 +126,8 @@ internal fun TileEditor(
                 }
             }
             WidgetOptions(
-                page, initial, colors, canChangeWidth = region == null, canChangeHeight = region == null, onClose,
+                page, initial, colors, onClose,
+                canLaunchProvider = widget != null && widgets.providerApp(initial.content as TileContent.Widget) != null,
             ) { chosen ->
                 if (widget == null) {
                     onSave(chosen, null)
@@ -133,6 +149,7 @@ internal fun TileEditor(
             widgets, colors, onClose,
             onNote = { pickedBuiltIn = TileContent.StickyNote(UUID.randomUUID().toString()) },
             onAllApps = { pickedBuiltIn = TileContent.AllApps },
+            onFolder = { pickedBuiltIn = TileContent.Folder("", emptyList()) },
             onWidget = { pickedWidget = it },
         )
         else -> AlertDialog(
@@ -140,8 +157,8 @@ internal fun TileEditor(
             title = { Text(stringResource(R.string.add_tile)) },
             text = {
                 Column {
-                    TextButton(onClick = { picker = TileType.APP }) { Text(stringResource(R.string.app_shortcut)) }
-                    TextButton(onClick = { picker = TileType.WIDGET }) { Text(stringResource(R.string.widget)) }
+                    MenuAction(stringResource(R.string.app_shortcut)) { picker = TileType.APP }
+                    MenuAction(stringResource(R.string.widget)) { picker = TileType.WIDGET }
                 }
             },
             confirmButton = { CancelButton(onClose) },
@@ -153,6 +170,7 @@ private enum class TileType { APP, WIDGET }
 
 @Composable
 private fun ShortcutOptions(
+    page: HomePage,
     initial: Tile,
     appName: String,
     alias: String,
@@ -160,6 +178,7 @@ private fun ShortcutOptions(
     onClose: () -> Unit,
     onRemove: (() -> Unit)? = null,
     onSave: (Tile, String) -> Unit,
+    iconOptions: @Composable () -> Unit,
 ) {
     var tile by remember(initial) { mutableStateOf(initial) }
     val shortcut = tile.content as TileContent.Shortcut
@@ -178,6 +197,7 @@ private fun ShortcutOptions(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 NameField(name, appName, stringResource(R.string.app_alias), onChange = { name = it })
+                TileSizeOptions(page, tile) { tile = it }
                 ToggleOption(
                     stringResource(R.string.show_app_icon), shortcut.showIcon,
                     enabled = shortcut.showLabel || !shortcut.showIcon,
@@ -186,6 +206,7 @@ private fun ShortcutOptions(
                     stringResource(R.string.show_app_label), shortcut.showLabel,
                     enabled = shortcut.showIcon || !shortcut.showLabel,
                 ) { tile = tile.copy(content = shortcut.copy(showLabel = it)) }
+                iconOptions()
                 ColorOption(stringResource(R.string.tile_color), tile.backgroundColor ?: colors.tile) {
                     target = ColorTarget.TILE
                 }
@@ -208,10 +229,9 @@ private fun WidgetOptions(
     page: HomePage,
     initial: Tile,
     colors: HomeColors,
-    canChangeWidth: Boolean,
-    canChangeHeight: Boolean,
     onClose: () -> Unit,
     onRemove: (() -> Unit)? = null,
+    canLaunchProvider: Boolean = false,
     onSave: (Tile) -> Unit,
 ) {
     var tile by remember(initial) { mutableStateOf(initial) }
@@ -221,6 +241,7 @@ private fun WidgetOptions(
         is TileContent.StickyNote -> stringResource(R.string.sticky_note)
         TileContent.AllApps -> stringResource(R.string.all_apps)
         is TileContent.Shortcut -> content.label
+        is TileContent.Folder -> content.name
     }
     var target by remember { mutableStateOf<ColorTarget?>(null) }
     target?.let { selected ->
@@ -235,33 +256,17 @@ private fun WidgetOptions(
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (canChangeWidth) {
-                    SizeControl(
-                        label = stringResource(R.string.widget_width),
-                        value = tile.columns,
-                        onDecrease = { tile = tile.copy(columns = tile.columns - 1) },
-                        onIncrease = { tile = tile.copy(columns = tile.columns + 1) },
-                        canDecrease = tile.columns > 1,
-                        canIncrease = page.canPlace(tile.copy(columns = tile.columns + 1)),
-                    )
-                } else {
-                    Text(pluralStringResource(R.plurals.fixed_widget_width, tile.columns, tile.columns))
-                }
-                if (canChangeHeight) {
-                    SizeControl(
-                        label = stringResource(R.string.widget_height),
-                        value = tile.rows,
-                        onDecrease = { tile = tile.copy(rows = tile.rows - 1) },
-                        onIncrease = { tile = tile.copy(rows = tile.rows + 1) },
-                        canDecrease = tile.rows > 1,
-                        canIncrease = page.canPlace(tile.copy(rows = tile.rows + 1)),
-                    )
-                } else {
-                    Text(pluralStringResource(R.plurals.fixed_widget_height, tile.rows, tile.rows))
-                }
+                TileSizeOptions(page, tile) { tile = it }
                 if (native != null) {
                     ToggleOption(stringResource(R.string.zero_widget_padding), native.zeroPadding) {
                         tile = tile.copy(content = native.copy(zeroPadding = it))
+                    }
+                    if (canLaunchProvider || native.launchAppOnTap) {
+                        ToggleOption(
+                            stringResource(R.string.widget_tap_opens_app), native.launchAppOnTap,
+                            enabled = canLaunchProvider || native.launchAppOnTap,
+                        ) { tile = tile.copy(content = native.copy(launchAppOnTap = it)) }
+                        Text(stringResource(R.string.widget_tap_opens_app_description), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 ColorOption(stringResource(R.string.tile_color), tile.backgroundColor ?: colors.tile) {
@@ -280,6 +285,81 @@ private fun WidgetOptions(
             }
         },
         dismissButton = { EditorActions(onClose, onRemove) },
+    )
+}
+
+@Composable
+private fun FolderOptions(
+    page: HomePage,
+    initial: Tile,
+    apps: List<AppEntry>?,
+    aliases: Map<String, String>,
+    appGrid: Boolean,
+    onClose: () -> Unit,
+    onRemove: (() -> Unit)?,
+    onSave: (Tile) -> Unit,
+) {
+    var tile by remember(initial) { mutableStateOf(initial) }
+    val folder = tile.content as TileContent.Folder
+    var chooseApps by remember { mutableStateOf(false) }
+    val defaultName = stringResource(R.string.folder)
+    if (chooseApps) {
+        AppPicker(
+            apps, aliases, appGrid, onClose = { chooseApps = false },
+            initialSelection = folder.apps.map(FolderApp::component),
+        ) { chosen ->
+            val unavailable = folder.apps.filter { member -> apps?.none { it.component == member.component } != false }
+            tile = tile.copy(content = folder.copy(apps = chosen.map { FolderApp(it.component, it.label) } + unavailable))
+            chooseApps = false
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text(defaultName) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    NameField(folder.name, defaultName, stringResource(R.string.folder_name)) {
+                        tile = tile.copy(content = folder.copy(name = it))
+                    }
+                    TileSizeOptions(page, tile) { tile = it }
+                    MenuAction(stringResource(R.string.choose_folder_apps)) { chooseApps = true }
+                    for (member in folder.apps) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(aliases[member.component.flattenToString()] ?: member.label, Modifier.weight(1f))
+                            TextButton(onClick = {
+                                tile = tile.copy(content = folder.copy(apps = folder.apps - member))
+                            }) { Text(stringResource(R.string.remove_tile)) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSave(tile.copy(content = folder.copy(name = folder.name.trim().ifEmpty { defaultName })))
+                }) { Text(stringResource(if (onRemove == null) R.string.add_tile_confirm else R.string.save_tile)) }
+            },
+            dismissButton = { EditorActions(onClose, onRemove) },
+        )
+    }
+}
+
+@Composable
+private fun TileSizeOptions(page: HomePage, tile: Tile, onChange: (Tile) -> Unit) {
+    SizeControl(
+        label = stringResource(R.string.widget_width),
+        value = tile.columns,
+        onDecrease = { onChange(tile.copy(columns = tile.columns - 1)) },
+        onIncrease = { onChange(tile.copy(columns = tile.columns + 1)) },
+        canDecrease = tile.columns > 1,
+        canIncrease = page.canPlace(tile.copy(columns = tile.columns + 1)),
+    )
+    SizeControl(
+        label = stringResource(R.string.widget_height),
+        value = tile.rows,
+        onDecrease = { onChange(tile.copy(rows = tile.rows - 1)) },
+        onIncrease = { onChange(tile.copy(rows = tile.rows + 1)) },
+        canDecrease = tile.rows > 1,
+        canIncrease = page.canPlace(tile.copy(rows = tile.rows + 1)),
     )
 }
 

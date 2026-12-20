@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -83,9 +82,9 @@ internal fun AppearanceEditor(colors: HomeColors, onClose: () -> Unit, onSave: (
 }
 
 @Composable
-internal fun ColorOption(label: String, color: Int, onClick: () -> Unit) {
+internal fun ColorOption(label: String, color: Int, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -101,6 +100,7 @@ internal fun ColorPicker(
     fallback: Int,
     resetLabel: String,
     allowTransparent: Boolean = false,
+    presets: List<Int> = colorPresets,
     onClose: () -> Unit,
     onSave: (Int?) -> Unit,
 ) {
@@ -120,7 +120,7 @@ internal fun ColorPicker(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    for (preset in colorPresets) {
+                    for (preset in presets) {
                         Box(
                             Modifier.size(48.dp).semantics { contentDescription = preset.hexColor() }
                                 .clickable(role = Role.Button) { input = preset.hexColor() },

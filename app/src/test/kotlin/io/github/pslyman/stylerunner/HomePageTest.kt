@@ -65,13 +65,16 @@ class HomePageTest {
     }
 
     @Test
-    fun editingATileCanShortenItsHeightButCannotChangeItsWidth() {
+    fun editingAWidgetCanChangeBothDimensionsWithoutOverlappingItsNeighbors() {
         val placed = widget(1, column = 0, row = 0, columns = 2, rows = 2)
-        val page = HomePage(START_PAGE_ID, 1, columns = 4, tiles = listOf(placed))
+        val neighbor = widget(2, column = 2, row = 0, columns = 1, rows = 1)
+        val page = HomePage(START_PAGE_ID, 1, columns = 4, tiles = listOf(placed, neighbor))
         val shortened = placed.copy(rows = 1)
 
-        assertEquals(listOf(shortened), page.withTile(shortened, replace = true)?.tiles)
-        assertNull(page.withTile(placed.copy(columns = 1), replace = true))
+        assertEquals(listOf(shortened, neighbor), page.withTile(shortened, replace = true)?.tiles)
+        val narrowed = placed.copy(columns = 1)
+        assertEquals(listOf(narrowed, neighbor), page.withTile(narrowed, replace = true)?.tiles)
+        assertNull(page.withTile(placed.copy(columns = 3), replace = true))
         assertNull(page.withTile(shortened))
     }
 
@@ -84,6 +87,30 @@ class HomePageTest {
 
         assertEquals(listOf(compact, neighbor), page.withTile(compact, replace = true)?.tiles)
         assertNull(page.withTile(folder.copy(columns = 3), replace = true))
+    }
+
+    @Test
+    fun aFolderCanBeRenamedAndResizedInOneEdit() {
+        val folder = Tile(Cell(0, 0), TileContent.Folder("Work", emptyList()))
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(folder), rowCount = 2)
+        val updated = folder.copy(content = TileContent.Folder("Essentials", emptyList()), columns = 2, rows = 2)
+
+        assertEquals(listOf(updated), page.withTile(updated, replace = true)?.tiles)
+        assertNull(page.withTile(updated.copy(rows = 3), replace = true))
+    }
+
+    @Test
+    fun existingNoteCanShrinkToOneCellAndStillRespectsNeighbors() {
+        val note = Tile(Cell(0, 0), TileContent.StickyNote("saved-note"), columns = 2, rows = 2)
+        val compact = note.copy(columns = 1, rows = 1)
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(note))
+        val resized = requireNotNull(page.withTile(compact, replace = true))
+        val neighbor = Tile(Cell(1, 0), TileContent.AllApps)
+        val withNeighbor = requireNotNull(resized.withTile(neighbor))
+
+        assertEquals(listOf(compact), resized.tiles)
+        assertEquals(note.content, resized.tiles.single().content)
+        assertNull(withNeighbor.withTile(note, replace = true))
     }
 
     @Test
