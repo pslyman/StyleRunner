@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1076" height="760" viewBox="0 0 1076 760" role="img" aria-labelledby="title description">
+  <title id="title">StyleRunner Start screen: three treatments of the same layout</title>
+  <desc id="description">Three phone mockups show the same calendar event, clock, quick actions, and note. The first uses rounded gradient tiles and icon badges, the second uses a flat accent, and the third shows an illustration through the tiles.</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", "Noto Sans", sans-serif; }
+      .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 2.2px; }
+      .label { font-size: 9px; }
+      .caption { font-size: 13px; fill: #505058; }
+    </style>
+    <clipPath id="screen"><rect width="300" height="520" rx="13"/></clipPath>
+    <clipPath id="tileWindows">
+      <rect x="12" y="192" width="136" height="136"/>
+      <rect x="152" y="192" width="66" height="66"/><rect x="222" y="192" width="66" height="66"/>
+      <rect x="152" y="262" width="66" height="66"/><rect x="222" y="262" width="66" height="66"/>
+      <rect x="12" y="332" width="276" height="66"/>
+      <rect x="12" y="402" width="66" height="66"/><rect x="82" y="402" width="66" height="66"/>
+      <rect x="152" y="402" width="66" height="66"/><rect x="222" y="402" width="66" height="66"/>
+    </clipPath>
+    <linearGradient id="controlFill" x2=".82" y2="1">
+      <stop stop-color="#265cb5"/><stop offset="1" stop-color="#16586b"/>
+    </linearGradient>
+    <linearGradient id="controlBackground" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#292653"/><stop offset="1" stop-color="#322434"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#19476a"/><stop offset=".65" stop-color="#a26866"/><stop offset="1" stop-color="#cf8e6d"/>
+    </linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#316575"/><stop offset="1" stop-color="#17384d"/>
+    </linearGradient>
+    <linearGradient id="pictureShade" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#050912" stop-opacity=".16"/><stop offset="1" stop-color="#050912" stop-opacity=".38"/>
+    </linearGradient>
+    <g id="tileShapes">
+      <rect x="12" y="52" width="276" height="136"/>
+      <rect x="12" y="192" width="136" height="136"/>
+      <rect x="152" y="192" width="66" height="66"/><rect x="222" y="192" width="66" height="66"/>
+      <rect x="152" y="262" width="66" height="66"/><rect x="222" y="262" width="66" height="66"/>
+      <rect x="12" y="332" width="276" height="66"/>
+      <rect x="12" y="402" width="66" height="66"/><rect x="82" y="402" width="66" height="66"/>
+      <rect x="152" y="402" width="66" height="66"/><rect x="222" y="402" width="66" height="66"/>
+    </g>
+    <g id="landscape">
+      <rect y="190" width="300" height="162" fill="url(#sky)"/>
+      <circle cx="198" cy="245" r="22" fill="#e7b686"/>
+      <path d="M0 252q56-12 115-6t185-14v9q-92 14-175 11t-125 10z" fill="#c8937d" opacity=".5"/>
+      <path d="M0 318 68 254l20 18 19-8 49 38 34-17 52-53 58 42v98H0Z" fill="#585e77"/>
+      <path d="m216 257 26-25 34 24-22-5-12 5-9-8zM45 277l23-23 20 18-17-3-6 8-9-5z" fill="#af9e9f"/>
+      <path d="M0 322 49 287l49 33 32-7 55 17 34-17 47-39 34 18v82H0Z" fill="#2f5464"/>
+      <path d="M0 348q37-12 74-4t81 3q47-17 84-6t61-2v133H0Z" fill="url(#lake)"/>
+      <path d="M26 366h81m45 10h115m-135 15h48m-158 9h87m90 3h70m-148 33h94m-154 12h113m29-19h37" fill="none" stroke="#8fabb0" stroke-width="2" opacity=".42"/>
+      <path d="M0 413q31-5 71 25t93 34H0Zm300-35q-34 10-56 36t-64 58h120Z" fill="#183e43"/>
+      <path d="m272 420 13-28 12 28h-8l13 22h-31l10-22Zm-256 32 11-25 11 25h-6l12 20H11l10-20Z" fill="#122e38"/>
+      <rect y="190" width="300" height="282" fill="url(#pictureShade)"/>
+    </g>
+    <g id="phone"><path d="M6 2 3 5c-2 3 3 10 6 13s10 8 13 6l3-3-6-5-3 2c-3-1-6-4-7-7l2-3Z"/></g>
+    <g id="message"><path d="M3 4h20v14H12l-6 5v-5H3z"/><path d="M7 9h12M7 13h9"/></g>
+    <g id="camera"><path d="M3 7h5l2-3h7l2 3h5v15H3z"/><circle cx="13.5" cy="14.5" r="4"/></g>
+    <g id="map"><path d="M13 24s8-9 8-14a8 8 0 0 0-16 0c0 5 8 14 8 14Z"/><circle cx="13" cy="10" r="2.4"/></g>
+    <g id="mail"><rect x="2" y="5" width="22" height="16" rx="1.5"/><path d="m2 6 11 9L24 6"/></g>
+    <g id="photos"><rect x="2" y="3" width="22" height="20" rx="1.5"/><path d="m3 20 6-7 4 4 4-6 6 9"/><circle cx="8" cy="8" r="1"/></g>
+    <g id="browser"><circle cx="13" cy="13" r="10.5"/><path d="m16 9-2 6-5 2 2-6Z"/></g>
+    <g id="apps"><path d="M3 7h20M3 13h20M3 19h20"/></g>
+    <g id="glyphs" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <use xlink:href="#phone" x="172" y="209"/><use xlink:href="#message" x="242" y="209"/>
+      <use xlink:href="#camera" x="172" y="279"/><use xlink:href="#map" x="242" y="279"/>
+      <use xlink:href="#mail" x="32" y="419"/><use xlink:href="#photos" x="102" y="419"/>
+      <use xlink:href="#browser" x="172" y="419"/><use xlink:href="#apps" x="242" y="419"/>
+    </g>
+    <g id="status">
+      <text x="13" y="24" font-size="11">9:41</text>
+      <path d="M252 23v-4m4 4v-6m4 6v-8m4 8V13" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <rect x="273" y="15" width="13" height="7" rx="1" fill="none" stroke="currentColor"/>
+      <rect x="275" y="17" width="9" height="3"/><rect x="287" y="17" width="1" height="3"/>
+      <rect x="118" y="506" width="64" height="3" rx="1.5" opacity=".68"/>
+    </g>
+    <g id="editorialContent">
+      <text x="24" y="78" class="eyebrow" fill="#f5f7ff">NEXT ON MONDAY</text>
+      <text x="24" y="116" font-size="27" font-weight="300">Design review</text>
+      <text x="24" y="143" font-size="13">10:30 – 11:00</text>
+      <text x="24" y="176" class="label">Calendar</text>
+      <text x="80" y="264" font-size="29" font-weight="300" text-anchor="middle">9:41</text>
+      <text x="21" y="318" class="label">Clock</text>
+      <text x="22" y="357" font-size="14">Pick up film on the way home</text>
+      <text x="22" y="388" class="label">Note</text>
+      <g class="label">
+        <text x="160" y="250">Phone</text><text x="230" y="250">Messages</text>
+        <text x="160" y="320">Camera</text><text x="230" y="320">Maps</text>
+        <text x="20" y="460">Mail</text><text x="90" y="460">Photos</text>
+        <text x="160" y="460">Browser</text><text x="230" y="460">All apps</text>
+      </g>
+    </g>
+  </defs>
+
+  <rect width="1076" height="760" fill="#eeece7"/>
+  <text x="42" y="34" class="eyebrow" fill="#454b61">STYLERUNNER  /  DESIGN STUDY</text>
+  <text x="40" y="78" font-size="40" font-weight="300" fill="#151621">What makes Start feel like Start?</text>
+  <text x="42" y="106" font-size="14" fill="#505058">Same four-column layout, apps, and content across all three treatments.</text>
+
+  <g transform="translate(42 146)">
+    <text y="-9" class="eyebrow" fill="#454b61">A  /  CURRENT-STYLE CONTROL</text>
+    <g clip-path="url(#screen)">
+      <rect width="300" height="520" fill="url(#controlBackground)"/>
+      <g fill="url(#controlFill)">
+        <rect x="12" y="52" width="276" height="136" rx="16"/>
+        <rect x="12" y="192" width="136" height="136" rx="16"/>
+        <rect x="152" y="192" width="66" height="66" rx="16"/><rect x="222" y="192" width="66" height="66" rx="16"/>
+        <rect x="152" y="262" width="66" height="66" rx="16"/><rect x="222" y="262" width="66" height="66" rx="16"/>
+        <rect x="12" y="332" width="276" height="66" rx="16"/>
+        <rect x="12" y="402" width="66" height="66" rx="16"/><rect x="82" y="402" width="66" height="66" rx="16"/>
+        <rect x="152" y="402" width="66" height="66" rx="16"/><rect x="222" y="402" width="66" height="66" rx="16"/>
+      </g>
+      <circle cx="185" cy="222" r="17" fill="#327f64"/><circle cx="255" cy="222" r="17" fill="#3d70af"/>
+      <circle cx="185" cy="292" r="17" fill="#4c65ab"/><circle cx="255" cy="292" r="17" fill="#327676"/>
+      <circle cx="45" cy="432" r="17" fill="#a44148"/><circle cx="115" cy="432" r="17" fill="#87496c"/>
+      <circle cx="185" cy="432" r="17" fill="#3a70a0"/><circle cx="255" cy="432" r="17" fill="#104c5b"/>
+      <use xlink:href="#glyphs" color="#fff"/>
+      <use xlink:href="#status" color="#fff" fill="#fff"/>
+      <g fill="#fff">
+        <text x="24" y="82" font-size="12">Next on Monday</text>
+        <text x="24" y="116" font-size="23">Design review</text>
+        <text x="24" y="143" font-size="13">10:30 – 11:00</text>
+        <text x="80" y="270" font-size="24" text-anchor="middle">9:41</text>
+        <text x="24" y="364" font-size="14">Pick up film on the way home</text>
+        <g class="label" text-anchor="end">
+          <text x="279" y="69">Calendar</text><text x="139" y="207">Clock</text>
+          <text x="209" y="205">Phone</text><text x="279" y="205">Messages</text>
+          <text x="209" y="275">Camera</text><text x="279" y="275">Maps</text>
+          <text x="279" y="349">Note</text>
+          <text x="69" y="415">Mail</text><text x="139" y="415">Photos</text>
+          <text x="209" y="415">Browser</text><text x="279" y="415">All apps</text>
+        </g>
+      </g>
+    </g>
+    <text y="545" class="caption">The larger tiles already create a focal point.</text>
+    <text y="567" class="caption">Badges and rounded edges give each tile</text>
+    <text y="585" class="caption">a separate visual frame.</text>
+  </g>
+  <g transform="translate(388 146)">
+    <text y="-9" class="eyebrow" fill="#454b61">B  /  FLAT ACCENT</text>
+    <g clip-path="url(#screen)">
+      <rect width="300" height="520" fill="#101117"/>
+      <use xlink:href="#tileShapes" fill="#2445ae"/>
+      <use xlink:href="#glyphs" color="#fff"/>
+      <use xlink:href="#editorialContent" fill="#fff"/>
+      <use xlink:href="#status" color="#fff" fill="#fff"/>
+    </g>
+    <text y="545" class="caption">One accent and quiet seams read as a single</text>
+    <text y="567" class="caption">surface. Size and type do most of the work.</text>
+    <text y="585" class="caption">The calendar is easiest to scan here.</text>
+  </g>
+  <g transform="translate(734 146)">
+    <text y="-9" class="eyebrow" fill="#454b61">C  /  PICTURE THROUGH TILES</text>
+    <g clip-path="url(#screen)">
+      <rect width="300" height="520" fill="#101117"/>
+      <rect x="12" y="52" width="276" height="136" fill="#2445ae"/>
+      <g clip-path="url(#tileWindows)"><use xlink:href="#landscape"/></g>
+      <use xlink:href="#glyphs" color="#fff"/>
+      <use xlink:href="#editorialContent" fill="#fff"/>
+      <use xlink:href="#status" color="#fff" fill="#fff"/>
+    </g>
+    <text y="545" class="caption">The picture connects the tiles. Keeping the</text>
+    <text y="567" class="caption">calendar solid gives it priority. Real photos</text>
+    <text y="585" class="caption">would need a contrast treatment.</text>
+  </g>
+</svg>
