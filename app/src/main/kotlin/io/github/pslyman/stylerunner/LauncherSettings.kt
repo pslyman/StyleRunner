@@ -4,15 +4,19 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -26,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -43,14 +48,29 @@ enum class TileLabelPosition(@get:StringRes val label: Int, val alignment: Align
     BOTTOM_LEFT(R.string.label_bottom_left, AbsoluteAlignment.BottomLeft, TextAlign.Left),
 }
 
-private enum class SettingsPage {
-    COLORS, MOTION, TILE_LABELS, BACKGROUND, FONT_SIZES, ICON_PACK, TILE_CORNERS, HIDDEN_APPS, GESTURES, CONFIGURATION,
+private enum class SettingsPage(@get:StringRes val title: Int, val parent: SettingsPage? = null) {
+    THEME(R.string.home_theme),
+    BACKGROUND(R.string.home_background),
+    COLORS(R.string.appearance),
+    TILE_STYLE(R.string.tile_style),
+    HEADERS(R.string.screen_headers),
+    MOTION(R.string.motion),
+    GESTURES(R.string.gestures),
+    DRAWER(R.string.all_apps),
+    CONFIGURATION(R.string.configuration),
+    AERO(R.string.aero_appearance, COLORS),
+    TILE_LABELS(R.string.tile_label_position, TILE_STYLE),
+    FONT_SIZES(R.string.font_sizes, TILE_STYLE),
+    ICON_PACK(R.string.icon_pack, TILE_STYLE),
+    TILE_CORNERS(R.string.tile_corners, TILE_STYLE),
+    HIDDEN_APPS(R.string.hidden_apps, DRAWER),
 }
 
 @Composable
 internal fun LauncherSettings(
     store: HomeStore,
     apps: List<AppEntry>?,
+    wallpaperAccent: Int,
     onPickBackground: () -> Unit,
     onAccessibilitySettings: () -> Unit,
     onConfigExport: () -> Unit,
@@ -58,9 +78,17 @@ internal fun LauncherSettings(
     onClose: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
-    val back = { page = null }
+    val mainScroll = rememberScrollState()
+    val back = { page = page?.parent }
+    val open: (SettingsPage) -> Unit = { page = it }
     when (page) {
-        SettingsPage.COLORS -> AppearanceEditor(store.colors, onClose = back, onSave = store::updateColors)
+        SettingsPage.THEME -> ThemePicker(store, back)
+        SettingsPage.AERO -> AeroEditor(store, wallpaperAccent, back)
+        SettingsPage.HEADERS -> ScreenHeaderPicker(store.screenHeaders, store::updateScreenHeaders, back)
+        SettingsPage.COLORS -> AppearanceEditor(
+            store.colors, store.aero.enabled, onAero = { open(SettingsPage.AERO) },
+            onClose = back, onSave = store::updateColors,
+        )
         SettingsPage.MOTION -> MotionEditor(store.motionSettings, onChange = store::updateMotionSettings, onClose = back)
         SettingsPage.TILE_LABELS -> TileLabelPicker(store.tileLabelPosition, store::updateTileLabelPosition, back)
         SettingsPage.BACKGROUND -> BackgroundEditor(store, onPickBackground, back)
@@ -70,47 +98,64 @@ internal fun LauncherSettings(
         SettingsPage.HIDDEN_APPS -> HiddenAppsEditor(store, onClose = back)
         SettingsPage.GESTURES -> GestureEditor(store, apps, onAccessibilitySettings, onClose = back)
         SettingsPage.CONFIGURATION -> ConfigurationSettings(onConfigExport, onConfigImport, back)
-        null -> AlertDialog(
-            onDismissRequest = onClose,
-            title = { Text(stringResource(R.string.settings)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    SettingsHeading(stringResource(R.string.appearance_section))
-                    MenuAction(stringResource(R.string.home_background)) { page = SettingsPage.BACKGROUND }
-                    MenuAction(stringResource(R.string.appearance)) { page = SettingsPage.COLORS }
-                    MenuAction(stringResource(R.string.tile_corners), value = stringResource(R.string.corner_radius_dp, store.tileCornerRadius)) {
-                        page = SettingsPage.TILE_CORNERS
-                    }
-                    MenuAction(stringResource(R.string.tile_label_position), value = stringResource(store.tileLabelPosition.label)) {
-                        page = SettingsPage.TILE_LABELS
-                    }
-                    MenuAction(stringResource(R.string.font_sizes)) { page = SettingsPage.FONT_SIZES }
-                    MenuAction(stringResource(R.string.icon_pack)) { page = SettingsPage.ICON_PACK }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    SettingsHeading(stringResource(R.string.controls_section))
-                    ToggleOption(
-                        stringResource(R.string.show_screen_headers), store.showScreenHeaders, onChange = store::updateScreenHeaders,
-                    )
-                    MenuAction(stringResource(R.string.motion)) { page = SettingsPage.MOTION }
-                    MenuAction(stringResource(R.string.gestures)) { page = SettingsPage.GESTURES }
-                    MenuAction(stringResource(R.string.configuration)) { page = SettingsPage.CONFIGURATION }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    SettingsHeading(stringResource(R.string.all_apps))
-                    val drawer = store.drawerSettings
-                    ToggleOption(stringResource(R.string.app_icon_grid), drawer.grid) {
-                        store.updateDrawerSettings(drawer.copy(grid = it))
-                    }
-                    ToggleOption(stringResource(R.string.auto_keyboard), drawer.autoKeyboard) {
-                        store.updateDrawerSettings(drawer.copy(autoKeyboard = it))
-                    }
-                    MenuAction(stringResource(R.string.hidden_apps), value = store.hiddenApps.size.toString()) {
-                        page = SettingsPage.HIDDEN_APPS
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
-        )
+        SettingsPage.TILE_STYLE -> SettingsMenu(R.string.tile_style, onClose = back) {
+            SettingsLink(SettingsPage.TILE_CORNERS, stringResource(R.string.corner_radius_dp, store.tileCornerRadius), open)
+            SettingsLink(SettingsPage.TILE_LABELS, stringResource(store.tileLabelPosition.label), open)
+            SettingsLink(SettingsPage.FONT_SIZES, stringResource(R.string.font_sizes_description), open)
+            SettingsLink(SettingsPage.ICON_PACK, onChoose = open)
+        }
+        SettingsPage.DRAWER -> SettingsMenu(R.string.all_apps, onClose = back) {
+            val drawer = store.drawerSettings
+            ToggleOption(stringResource(R.string.app_icon_grid), drawer.grid) {
+                store.updateDrawerSettings(drawer.copy(grid = it))
+            }
+            ToggleOption(stringResource(R.string.auto_keyboard), drawer.autoKeyboard) {
+                store.updateDrawerSettings(drawer.copy(autoKeyboard = it))
+            }
+            SettingsLink(SettingsPage.HIDDEN_APPS, onChoose = open)
+        }
+        null -> SettingsMenu(R.string.settings, mainScroll, onClose) {
+            SettingsHeading(stringResource(R.string.appearance_section))
+            val theme = HomeThemePreset.entries.firstOrNull { it.matches(store) }
+            SettingsLink(SettingsPage.THEME, stringResource(theme?.label ?: R.string.theme_custom), open)
+            val background = when {
+                store.usesSystemWallpaper -> R.string.system_wallpaper
+                store.background.visibleImage != null -> R.string.background_image
+                else -> R.string.solid_background_color
+            }
+            SettingsLink(SettingsPage.BACKGROUND, stringResource(background), open)
+            SettingsLink(SettingsPage.COLORS, stringResource(R.string.colors_description), open)
+            SettingsLink(SettingsPage.TILE_STYLE, stringResource(R.string.tile_style_description), open)
+            SettingsLink(SettingsPage.HEADERS, stringResource(store.screenHeaders.label), open)
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SettingsHeading(stringResource(R.string.controls_section))
+            SettingsLink(SettingsPage.MOTION, stringResource(R.string.motion_description), open)
+            SettingsLink(SettingsPage.GESTURES, onChoose = open)
+            SettingsLink(SettingsPage.DRAWER, stringResource(R.string.drawer_settings_description), open)
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SettingsLink(SettingsPage.CONFIGURATION, stringResource(R.string.backup_description), open)
+        }
     }
+}
+
+@Composable
+private fun SettingsLink(page: SettingsPage, description: String? = null, onChoose: (SettingsPage) -> Unit) {
+    MenuAction(stringResource(page.title), description = description, opensPage = true) { onChoose(page) }
+}
+
+@Composable
+private fun SettingsMenu(
+    @StringRes title: Int,
+    scroll: ScrollState = rememberScrollState(),
+    onClose: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(title)) },
+        text = { Column(Modifier.verticalScroll(scroll), content = content) },
+        confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
+    )
 }
 
 @Composable
@@ -129,17 +174,16 @@ private fun ConfigurationSettings(onExport: () -> Unit, onImport: () -> Unit, on
             dismissButton = { CancelButton { confirming = false } },
         )
     } else {
-        AlertDialog(
-            onDismissRequest = onClose,
-            title = { Text(stringResource(R.string.configuration)) },
-            text = {
-                Column {
-                    MenuAction(stringResource(R.string.config_export), onClick = onExport)
-                    MenuAction(stringResource(R.string.config_import)) { confirming = true }
-                }
-            },
-            confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
-        )
+        SettingsMenu(R.string.configuration, onClose = onClose) {
+            MenuAction(
+                stringResource(R.string.config_export), stringResource(R.string.config_export_description),
+                opensPage = true, onClick = onExport,
+            )
+            MenuAction(
+                stringResource(R.string.config_import), stringResource(R.string.config_import_description),
+                opensPage = true,
+            ) { confirming = true }
+        }
     }
 }
 
@@ -155,11 +199,12 @@ private fun SettingsHeading(title: String) {
 internal fun MenuAction(
     label: String,
     description: String? = null,
-    value: String? = null,
+    opensPage: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val textColor = MaterialTheme.colorScheme.onSurface
+    val alpha = if (enabled) 1f else 0.38f
+    val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 8.dp),
@@ -167,11 +212,22 @@ internal fun MenuAction(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = textColor.copy(alpha = if (enabled) 1f else 0.38f))
-            if (description != null) Text(description, style = MaterialTheme.typography.bodySmall)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface.copy(alpha = alpha))
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant.copy(alpha = alpha))
+            }
         }
-        if (value != null) Text(value, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (opensPage) MenuChevron(enabled)
     }
+}
+
+@Composable
+internal fun MenuChevron(enabled: Boolean = true) {
+    Icon(
+        painterResource(R.drawable.ic_chevron_end), contentDescription = null,
+        modifier = Modifier.size(20.dp),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f),
+    )
 }
 
 @Composable
@@ -218,13 +274,18 @@ private fun TileLabelPicker(
 }
 
 @Composable
-internal fun RadioOption(label: String, selected: Boolean, onChoose: () -> Unit) {
+internal fun RadioOption(label: String, selected: Boolean, description: String? = null, onChoose: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onChoose).padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
-        Text(label)
+        Column(Modifier.weight(1f)) {
+            Text(label)
+            if (description != null) {
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

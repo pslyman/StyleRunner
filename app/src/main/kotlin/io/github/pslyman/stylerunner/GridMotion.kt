@@ -48,8 +48,8 @@ internal class HomeReturnMotion {
         }
     }
 
-    suspend fun play(request: Int) {
-        animate(0f, 1f, animationSpec = tween(525, easing = LinearEasing)) { value, _ ->
+    suspend fun play(request: Int, durationMillis: Int) {
+        animate(0f, 1f, animationSpec = tween(durationMillis, easing = LinearEasing)) { value, _ ->
             if (this.request == request) progress = value
         }
     }

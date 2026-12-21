@@ -1,6 +1,7 @@
 package io.github.pslyman.stylerunner
 
 import android.app.WallpaperManager
+import android.app.WallpaperColors
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -77,9 +78,30 @@ internal class AppearanceImages(context: Context) {
 
     fun load(id: String): Bitmap? = file(id)?.let { BitmapFactory.decodeFile(it.path) }
 
+    fun localWallpaperColors(background: HomeBackground): WallpaperColors? {
+        val id = background.visibleImage ?: return null
+        val image = file(id) ?: return null
+        val sample = BitmapFactory.decodeFile(image.path, BitmapFactory.Options().apply { inSampleSize = 16 })
+            ?: return null
+        try {
+            if (!sample.hasAlpha()) return WallpaperColors.fromBitmap(sample)
+            val composite = createBitmap(sample.width, sample.height).apply {
+                eraseColor(background.color)
+                Canvas(this).drawBitmap(sample, 0f, 0f, null)
+            }
+            return try {
+                WallpaperColors.fromBitmap(composite)
+            } finally {
+                composite.recycle()
+            }
+        } finally {
+            sample.recycle()
+        }
+    }
+
     fun applySystemWallpaper(background: HomeBackground): Boolean {
         if (!wallpaper.isWallpaperSupported || !wallpaper.isSetWallpaperAllowed) return false
-        val source = background.image?.let { load(it) ?: return false }
+        val source = background.visibleImage?.let { load(it) ?: return false }
         val bitmap = when {
             source == null -> createBitmap(64, 64).apply { eraseColor(background.color) }
             !source.hasAlpha() -> source

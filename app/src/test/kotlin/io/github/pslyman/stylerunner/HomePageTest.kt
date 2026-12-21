@@ -1,5 +1,13 @@
 package io.github.pslyman.stylerunner
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +16,128 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomePageTest {
+    @Test
+    fun aeroAccentsStayCustomAndPrioritizeReadableTiles() {
+        val wallpaper = 0xFF4872AA.toInt()
+        val automatic = AeroSettings().palette(wallpaper)
+        val custom = AeroSettings(customAccent = 0xFFC56262.toInt())
+        val base = Color(AERO_BASE_COLOR)
+        val standard = automatic.tileColor(base, featured = false, hasReadingContent = false)
+        val featured = automatic.tileColor(base, featured = true, hasReadingContent = false)
+        val note = automatic.tileColor(base, featured = false, hasReadingContent = true)
+
+        assertTrue(standard.alpha < featured.alpha)
+        assertTrue(standard.alpha < note.alpha)
+        assertEquals(
+            custom.palette(wallpaper).tileColor(base, featured = true, hasReadingContent = false),
+            custom.palette(0xFF27AD56.toInt()).tileColor(base, featured = true, hasReadingContent = false),
+        )
+    }
+
+    @Test
+    fun explicitlyTransparentTilesKeepTheirOverrideInAero() {
+        val tile = Tile(Cell(0, 0), TileContent.AllApps, backgroundColor = 0, aeroAccent = true)
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(tile))
+        val rows = GridRows(800, 100, 4, fitViewport = false, layoutRows = 1)
+        val colors = HomeColors(AERO_BASE_COLOR, DEFAULT_TEXT_COLOR, TileGradient(enabled = true))
+        val surface = colors.surfaceFor(
+            tile, page, 100.dp, 4.dp, LayoutDirection.Ltr, rows, Density(1f), AeroSettings().palette(AERO_FALLBACK_ACCENT),
+        )
+
+        assertEquals(Color.Transparent, surface.color)
+    }
+
+    @Test
+    fun aeroGlazesTheSharedGradientAndPreservesIndividualTileColors() {
+        val first = Tile(Cell(0, 0), TileContent.AllApps)
+        val last = first.copy(cell = Cell(1, 0))
+        val page = HomePage(START_PAGE_ID, 1, columns = 2, tiles = listOf(first, last))
+        val rows = GridRows(800, 100, 4, fitViewport = false, layoutRows = 1)
+        val gradient = TileGradient(enabled = true)
+        val colors = HomeColors(AERO_BASE_COLOR, DEFAULT_TEXT_COLOR, gradient)
+        val palette = AeroSettings(glassStrength = 100).palette(AERO_FALLBACK_ACCENT)
+
+        fun fill(tile: Tile) =
+            colors.surfaceFor(tile, page, 100.dp, 4.dp, LayoutDirection.Ltr, rows, Density(1f), palette).color
+
+        assertEquals(
+            palette.tileColor(Color(gradient.start), featured = false, hasReadingContent = false).toArgb(),
+            fill(first).toArgb(),
+        )
+        assertEquals(
+            palette.tileColor(Color(gradient.end), featured = false, hasReadingContent = false).toArgb(),
+            fill(last).toArgb(),
+        )
+        val custom = 0xFFB04E32.toInt()
+        val customFill = fill(last.copy(backgroundColor = custom))
+        assertEquals(custom, customFill.copy(alpha = 1f).toArgb())
+        assertTrue(customFill.alpha < 1f)
+    }
+
+    @Test
+    fun aeroDefaultLabelsStayReadableAtMaximumGlassOnWhite() {
+        val palette = AeroSettings(glassStrength = 100).palette(0xFFFFFFFF.toInt())
+        for (featured in listOf(false, true)) {
+            val fill = palette.tileColor(Color(AERO_BASE_COLOR), featured, hasReadingContent = false)
+            val backing = fill.compositeOver(Color.White).luminance()
+            val contrast = (Color(DEFAULT_TEXT_COLOR).luminance() + 0.05f) / (backing + 0.05f)
+            assertTrue("Contrast for featured=$featured: $contrast", contrast >= 4.5f)
+        }
+    }
+
+    @Test
+    fun hiddenHeadersFitWholeRowsWithoutChangingTheSizeOfSparsePages() {
+        val grid = GridRows(viewportHeight = 881, nominalPitch = 191, gap = 4, fitViewport = true, layoutRows = 1)
+
+        assertEquals(5, grid.rowsThatFit)
+        assertEquals(881, grid.height(0, 5))
+        assertTrue(grid.height(0, 1) < 191)
+        assertEquals(grid.height(0, 1) + 4 + grid.height(1, 1), grid.height(0, 2))
+        assertEquals(2, grid.rowAt(grid.top(3) - 0.5f))
+        assertEquals(3, grid.rowAt(grid.top(3).toFloat()))
+    }
+
+    @Test
+    fun anAlmostFullPageCanAbsorbTheSpaceFromTheHiddenHeader() {
+        val grid = GridRows(viewportHeight = 881, nominalPitch = 191, gap = 4, fitViewport = true, layoutRows = 4)
+
+        assertEquals(4, grid.rowsThatFit)
+        assertEquals(881, grid.height(0, 4))
+    }
+
+    @Test
+    fun aDenseEightRowPageFitsEvenIfTenSquareRowsWouldNearlyFit() {
+        val grid = GridRows(viewportHeight = 2380, nominalPitch = 250, gap = 10, fitViewport = true, layoutRows = 8)
+
+        assertEquals(8, grid.rowsThatFit)
+        assertEquals(2380, grid.height(0, 8))
+    }
+
+    @Test
+    fun visibleHeadersKeepSquareCellDimensions() {
+        val grid = GridRows(viewportHeight = 811, nominalPitch = 191, gap = 4, fitViewport = false, layoutRows = 4)
+
+        assertEquals(4, grid.rowsThatFit)
+        assertEquals(187, grid.height(0, 1))
+        assertEquals(191, grid.top(1))
+    }
+
+    @Test
+    fun oldHeaderSettingsRestoreUntilAnExplicitModeIsSaved() {
+        assertEquals(ScreenHeaders.PER_PAGE, ScreenHeaders.restore(null, previouslyVisible = true))
+        assertEquals(ScreenHeaders.HIDDEN, ScreenHeaders.restore(null, previouslyVisible = false))
+        assertEquals(ScreenHeaders.NAVIGATION_ROW, ScreenHeaders.restore("NAVIGATION_ROW", previouslyVisible = false))
+    }
+
+    @Test
+    fun aSolidBackgroundCanHideAnImportedImageWithoutDiscardingIt() {
+        val saved = HomeBackground(0xFF101117.toInt(), image = "saved-artwork")
+        val solid = saved.copy(color = 0xFF000000.toInt(), useImage = false)
+
+        assertNull(solid.visibleImage)
+        assertEquals(saved.visibleImage, solid.copy(useImage = true).visibleImage)
+    }
+
     @Test
     fun reducingColumnsKeepsFittingTilesAndRepositionsOverflowWithoutResizing() {
         val fixed = widget(1, column = 0, row = 0, columns = 2, rows = 2)

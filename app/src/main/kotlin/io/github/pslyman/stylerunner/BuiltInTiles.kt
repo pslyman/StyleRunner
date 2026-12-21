@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -51,9 +53,28 @@ internal data class TilePanelRequest(
     val cornerRadius: Dp = 0.dp,
 )
 
+internal class DrawerTileOrigins {
+    private val sources = mutableMapOf<Pair<String, Cell>, TilePanelRequest>()
+
+    fun register(pageId: String, cell: Cell, request: TilePanelRequest) {
+        sources[pageId to cell] = request
+    }
+
+    fun unregister(pageId: String, cell: Cell, request: TilePanelRequest) {
+        sources.remove(pageId to cell, request)
+    }
+
+    fun visibleOn(page: HomePage): TilePanelRequest? = sources.asSequence()
+        .filter { it.key.first == page.id }
+        .sortedWith(compareBy({ it.key.second.row }, { it.key.second.column }))
+        .firstOrNull { (_, request) -> !request.origin().isEmpty }?.value
+}
+
 @Composable
 internal fun BuiltInTile(
     tile: Tile,
+    pageId: String,
+    drawerOrigins: DrawerTileOrigins,
     store: HomeStore,
     colors: HomeColors,
     editing: Boolean,
@@ -65,11 +86,18 @@ internal fun BuiltInTile(
     var origin by remember { mutableStateOf(Rect.Zero) }
     val textColor = Color(tile.textColor ?: colors.text)
     val labelPosition = store.tileLabelPosition
-    val open: (Boolean) -> Unit = { inline ->
-        onOpen(TilePanelRequest(tile.content, { origin }, panelColor, textColor, inline, store.tileCornerRadius.dp))
+    val radius = store.tileCornerRadius.dp
+    val request = remember(tile.content, panelColor, textColor, radius) {
+        TilePanelRequest(tile.content, { origin }, panelColor, textColor, cornerRadius = radius)
     }
+    val open: (Boolean) -> Unit = { inline -> onOpen(request.copy(inline = inline)) }
     val bounds = modifier.onGloballyPositioned {
-        origin = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+        origin = if (tile.content == TileContent.AllApps) it.boundsInRoot()
+        else Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+    }
+    if (tile.content == TileContent.AllApps) DisposableEffect(drawerOrigins, pageId, tile.cell, request) {
+        drawerOrigins.register(pageId, tile.cell, request)
+        onDispose { drawerOrigins.unregister(pageId, tile.cell, request) }
     }
     when (val content = tile.content) {
         TileContent.AllApps, is TileContent.Folder -> {

@@ -11,13 +11,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,7 +31,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
@@ -62,6 +65,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
@@ -75,17 +79,23 @@ import kotlin.math.roundToInt
 internal fun HomeGrid(
     page: HomePage,
     scroll: LazyListState,
+    contentPadding: PaddingValues,
+    modifier: Modifier,
     entries: Map<ComponentName, AppEntry>,
     aliases: Map<String, String>,
     colors: HomeColors,
+    aero: AeroPalette?,
     store: HomeStore,
     widgets: HomeWidgets,
+    drawerOrigins: DrawerTileOrigins,
     editing: Boolean,
     bendTiles: Boolean,
     expandOnLaunch: Boolean,
     returnMotion: HomeReturnMotion,
     onEmptyLongPress: () -> Unit,
     onEmptyDoubleTap: (() -> Unit)?,
+    onEditHome: () -> Unit,
+    onSettings: () -> Unit,
     onAdd: (Cell) -> Unit,
     onAddRegion: (GridRegion) -> Unit,
     onRowsMeasured: (Int) -> Unit,
@@ -94,10 +104,13 @@ internal fun HomeGrid(
     onOpenApp: (ShortcutVisual, ShortcutOrigin, Drawable?) -> Unit,
     onOpenPanel: (TilePanelRequest) -> Unit,
 ) {
-    val blankSpace = Modifier.pointerInput(onEmptyLongPress, onEmptyDoubleTap) {
+    val longPress by rememberUpdatedState(onEmptyLongPress)
+    val doubleTap by rememberUpdatedState(onEmptyDoubleTap)
+    val handlesDoubleTap = onEmptyDoubleTap != null
+    val blankSpace = Modifier.pointerInput(handlesDoubleTap) {
         detectTapGestures(
-            onLongPress = { onEmptyLongPress() },
-            onDoubleTap = onEmptyDoubleTap?.let { action -> { action() } },
+            onLongPress = { longPress() },
+            onDoubleTap = if (handlesDoubleTap) { { doubleTap?.invoke() } } else null,
         )
     }
     val density = LocalDensity.current
@@ -113,7 +126,7 @@ internal fun HomeGrid(
     val cascadePosition: (Tile) -> Int = { tile ->
         tile.cell.row + if (direction == LayoutDirection.Ltr) tile.cell.column else page.columns - tile.right
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         val gapPx = with(density) { 4.dp.roundToPx() }
         val marginPx = with(density) { 16.dp.roundToPx() }
         val pitchPx = ((constraints.maxWidth - marginPx * 2 + gapPx) / page.columns).coerceAtLeast(gapPx + 1)
@@ -121,10 +134,19 @@ internal fun HomeGrid(
         val margin = with(density) { marginPx.toDp() }
         val pitch = with(density) { pitchPx.toDp() }
         val cellSize = pitch - gap
-        // Each row is measured on the same pixel grid, and the last row needs no trailing gap.
-        val rowsThatFit = (constraints.maxHeight + gapPx) / pitchPx
+        val paddingHeight = with(density) {
+            contentPadding.calculateTopPadding().roundToPx() + contentPadding.calculateBottomPadding().roundToPx()
+        }
+        val height = (constraints.maxHeight - paddingHeight).coerceAtLeast(0)
+        val fitViewport = store.screenHeaders == ScreenHeaders.HIDDEN
+        val layoutRows = page.rowCount ?: page.occupiedRows
+        val rows = remember(height, pitchPx, gapPx, fitViewport, layoutRows) {
+            GridRows(height, pitchPx, gapPx, fitViewport, layoutRows)
+        }
+        fun rowTop(row: Int) = with(density) { rows.top(row).toDp() }
+        fun rowHeight(row: Int, count: Int) = with(density) { rows.height(row, count).toDp() }
         val rowCount = page.rowCount ?: if (editing) {
-            maxOf(page.occupiedRows + 1, rowsThatFit)
+            maxOf(page.occupiedRows + 1, rows.rowsThatFit)
         } else page.occupiedRows
         if (editing) SideEffect { onRowsMeasured(rowCount) }
         val groups = remember(page.tiles, rowCount) { rowGroups(page.tiles, rowCount) }
@@ -136,8 +158,7 @@ internal fun HomeGrid(
                     .minOfOrNull(cascadePosition) ?: 0
             }
         }
-        val gridHeight = (pitchPx.toLong() * rowCount - gapPx).coerceAtLeast(0)
-        val fillerHeight = with(density) { (constraints.maxHeight - gridHeight).coerceAtLeast(0).toInt().toDp() }
+        val fillerHeight = with(density) { (height - rows.height(0, rowCount)).coerceAtLeast(0).toDp() }
         val selectionColor = if (selection?.let { page.canPlace(it) } == false) {
             MaterialTheme.colorScheme.errorContainer
         } else {
@@ -147,11 +168,13 @@ internal fun HomeGrid(
         LazyColumn(
             Modifier.fillMaxSize().then(scrollMotion),
             state = scroll,
+            contentPadding = contentPadding,
             overscrollEffect = if (bend) null else rememberOverscrollEffect(),
         ) {
             items(groups, key = { it.rows.first }) { group ->
-                val trailingGap = if (group.rows.last == rowCount - 1) gap else 0.dp
-                Box(Modifier.fillMaxWidth().height(pitch * group.rows.count() - trailingGap)) {
+                val groupTop = rowTop(group.rows.first)
+                val trailingGap = if (group.rows.last == rowCount - 1) 0.dp else gap
+                Box(Modifier.fillMaxWidth().height(rowHeight(group.rows.first, group.rows.count()) + trailingGap)) {
                     Box(Modifier.fillMaxSize().then(blankSpace))
                     if (editing) {
                         for (row in group.rows) {
@@ -160,9 +183,9 @@ internal fun HomeGrid(
                                     val cell = Cell(column, row)
                                     AddCell(
                                         cell,
-                                        Modifier.offset(margin + pitch * column, pitch * (row - group.rows.first))
-                                            .size(cellSize)
-                                            .gridDrag(cell, pitch, direction, page.columns, rowCount,
+                                        Modifier.offset(margin + pitch * column, rowTop(row) - groupTop)
+                                            .size(cellSize, rowHeight(row, 1))
+                                            .gridDrag(cell, pitch, rows, direction, page.columns, rowCount,
                                                 onStart = { selection = GridRegion(cell) },
                                                 onChange = { selection = GridRegion.between(cell, it) },
                                                 onFinish = { dropped ->
@@ -181,7 +204,7 @@ internal fun HomeGrid(
                     for (tile in group.tiles) {
                         key(tile.cell) {
                             val drag = if (editing) Modifier.gridDrag(
-                                tile.cell, pitch, direction, page.columns, rowCount, relative = true,
+                                tile.cell, pitch, rows, direction, page.columns, rowCount, relative = true,
                                 onStart = { moving = TileMove(tile, tile.cell) },
                                 onChange = { moving = TileMove(tile, it) },
                                 onFinish = { dropped ->
@@ -194,21 +217,23 @@ internal fun HomeGrid(
                                     }
                                 },
                             ) else Modifier
-                            val rowOffset = pitch * (tile.cell.row - group.rows.first)
+                            val rowOffset = rowTop(tile.cell.row) - groupTop
                             val tileMotion = if (bend) Modifier.bendTile(
                                 scroll, momentum, group.rows.first, rowOffset,
                                 (tile.cell.column + tile.columns / 2f) * 2f / page.columns - 1f,
                             ) else Modifier
                             val modifier = Modifier
                                 .offset(margin + pitch * tile.cell.column, rowOffset)
-                                .size(pitch * tile.columns - gap, pitch * tile.rows - gap)
+                                .size(pitch * tile.columns - gap, rowHeight(tile.cell.row, tile.rows))
                                 .then(drag)
                                 .alpha(if (moving?.tile?.cell == tile.cell) 0.45f else 1f)
                                 .then(tileMotion)
                                 .then(if (editing) Modifier else Modifier.cascadeTile(
                                     returnMotion, cascadeStart, cascadePosition(tile),
                                 ))
-                            val surface = colors.surfaceFor(tile, page, pitch, gap, direction)
+                            val surface = remember(colors, tile, page, pitch, gap, direction, rows, density, aero) {
+                                colors.surfaceFor(tile, page, pitch, gap, direction, rows, density, aero)
+                            }
                             when (val item = tile.content) {
                                 is TileContent.Shortcut -> {
                                     val entry = entries[item.component]
@@ -244,7 +269,7 @@ internal fun HomeGrid(
                                     )
                                 }
                                 is TileContent.StickyNote, is TileContent.Folder, TileContent.AllApps -> BuiltInTile(
-                                    tile, store, colors, editing, modifier.clip(tileShape).then(surface.fill),
+                                    tile, page.id, drawerOrigins, store, colors, editing, modifier.clip(tileShape).then(surface.fill),
                                     panelColor = surface.color,
                                     onEdit = { onEdit(tile) }, onOpen = onOpenPanel,
                                 )
@@ -260,8 +285,8 @@ internal fun HomeGrid(
                             val allowed = region.bottom <= rowCount && page.canPlace(region, replacing = move.tile.cell)
                             val tint = if (allowed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             Box(
-                                Modifier.offset(margin + pitch * region.cell.column, pitch * (first - group.rows.first))
-                                    .size(pitch * width - gap, pitch * (last - first) - gap)
+                                Modifier.offset(margin + pitch * region.cell.column, rowTop(first) - groupTop)
+                                    .size(pitch * width - gap, rowHeight(first, last - first))
                                     .background(tint.copy(alpha = 0.30f))
                                     .border(2.dp, tint),
                             )
@@ -275,17 +300,17 @@ internal fun HomeGrid(
                         Modifier.fillMaxWidth().height(fillerHeight).then(blankSpace),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (!editing && page.tiles.all { it.content == TileContent.AllApps }) {
-                            Text(
-                                stringResource(R.string.empty_home),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.combinedClickable(
-                                    role = Role.Button,
-                                    onClick = onEmptyLongPress,
-                                    onLongClick = onEmptyLongPress,
-                                    onDoubleClick = onEmptyDoubleTap,
-                                ).padding(12.dp),
-                            )
+                        if (!editing && fillerHeight >= 160.dp && page.tiles.all { it.content == TileContent.AllApps }) {
+                            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    stringResource(R.string.empty_home), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                FilledTonalButton(onClick = onEditHome, modifier = Modifier.padding(top = 8.dp)) {
+                                    Text(stringResource(R.string.edit_home))
+                                }
+                                TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
+                            }
                         }
                     }
                 }
@@ -297,12 +322,12 @@ internal fun HomeGrid(
 private data class TileMove(val tile: Tile, val destination: Cell)
 
 private fun Modifier.gridDrag(
-    cell: Cell, pitch: Dp, direction: LayoutDirection, columns: Int, rows: Int,
+    cell: Cell, pitch: Dp, gridRows: GridRows, direction: LayoutDirection, columns: Int, rows: Int,
     relative: Boolean = false,
     onStart: () -> Unit,
     onChange: (Cell) -> Unit,
     onFinish: (Boolean) -> Unit,
-) = pointerInput(cell, pitch, direction, columns, rows, relative) {
+) = pointerInput(cell, pitch, gridRows, direction, columns, rows, relative) {
     val step = pitch.toPx()
     var start = Offset.Zero
     detectDragGesturesAfterLongPress(
@@ -314,7 +339,8 @@ private fun Modifier.gridDrag(
         val sign = if (direction == LayoutDirection.Ltr) 1 else -1
         val columnOffset = if (relative) ((point.x - start.x) * sign / step).roundToInt()
         else floor((if (sign == 1) point.x else size.width - point.x) / step).toInt()
-        val rowOffset = if (relative) ((point.y - start.y) / step).roundToInt() else floor(point.y / step).toInt()
+        val rowOffset = if (relative) gridRows.nearestRowOffset(point.y - start.y)
+        else gridRows.rowAt(gridRows.top(cell.row) + point.y) - cell.row
         onChange(Cell(
             (cell.column + columnOffset).coerceIn(0, columns - 1),
             (cell.row + rowOffset).coerceIn(0, rows - 1),

@@ -14,7 +14,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 private const val MANIFEST = "config.json"
-private const val FORMAT_VERSION = 1
+private const val FORMAT_VERSION = 2
 private const val MAX_CONFIG_BYTES = 64 * 1024 * 1024
 private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 private const val MAX_IMAGE_BYTES = 28 * 1024 * 1024
@@ -23,12 +23,14 @@ private val artworkPath = Regex("appearance/([0-9a-f-]{36})\\.png")
 private val integerSettings = setOf(
     "tileCornerRadius", "backgroundColor", "noteFontScale", "appLabelFontScale", "tileColor",
     "textColor", "tileGradientStart", "tileGradientEnd",
-)
+    "aeroGlassStrength", "aeroCustomAccent",
+) + MotionAnimation.entries.map(MotionAnimation::preferenceKey)
 private val booleanSettings = setOf(
     "showScreenHeaders", "drawerGrid", "drawerKeyboard", "bendTiles", "returnToTile", "tileGradient",
+    "backgroundUsesImage", "aeroEnabled",
 )
 private val mapSettings = setOf("aliases", "customIcons", "packedIcons", "hiddenApps")
-private val stringSettings = setOf("iconPack", "backgroundImage", "tileLabelPosition", "tileLaunch") +
+private val stringSettings = setOf("iconPack", "backgroundImage", "tileLabelPosition", "tileLaunch", "screenHeaders") +
     HomeGesture.entries.flatMap { listOf("gesture.${it.name}", "gesture.${it.name}.app") }
 
 internal class HomeConfiguration(
@@ -76,7 +78,7 @@ internal class HomeConfiguration(
         var installed = false
         try {
             val manifest = readArchive(uri, artwork)
-            require(manifest.getInt("version") == FORMAT_VERSION)
+            require(manifest.getInt("version") in 1..FORMAT_VERSION)
             val pages = pagesFromJson(manifest.getJSONArray("pages"))
             validatePages(pages)
             val notes = manifest.getJSONObject("notes")

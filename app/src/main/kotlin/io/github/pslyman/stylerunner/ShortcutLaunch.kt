@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,6 +39,7 @@ import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 internal data class ShortcutLaunch(
     val visual: ShortcutVisual,
@@ -45,10 +47,12 @@ internal data class ShortcutLaunch(
     val windowBounds: Rect,
     val screenBounds: ScreenRect?,
     val icon: Drawable?,
+    val durationMillis: Int,
+    val style: TileLaunch,
 )
 
-private const val SHORTCUT_EXPANSION_MS = 300
-private val shortcutExpansion = tween<Float>(SHORTCUT_EXPANSION_MS, easing = CubicBezierEasing(0.30f, 0.20f, 0.28f, 1f))
+private val shortcutEasing = CubicBezierEasing(0.30f, 0.20f, 0.28f, 1f)
+private const val NATIVE_HANDOFF_PROGRESS = 0.75f
 
 @Composable
 internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boolean, onClosed: () -> Unit) {
@@ -60,15 +64,26 @@ internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boo
     val tileColor = request.visual.background
 
     LaunchedEffect(request) {
+        var attempted = false
+        var launched = false
         // Start the app even if the animation clock is slow or frames are dropped.
-        withTimeoutOrNull(SHORTCUT_EXPANSION_MS + 90L) {
+        val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        val timeout = (request.durationMillis * scale).roundToLong() + 90L
+        withTimeoutOrNull(timeout) {
             withFrameNanos {} // Lay out the copy at the source before it starts moving.
-            progress.animateTo(1f, shortcutExpansion)
+            progress.animateTo(1f, tween(request.durationMillis, easing = shortcutEasing)) {
+                if (request.style == TileLaunch.TILE_NATIVE_OVERLAP && !attempted && value >= NATIVE_HANDOFF_PROGRESS) {
+                    attempted = true
+                    launched = handoff()
+                }
+            }
+            if (request.style == TileLaunch.TILE_FADE) withFrameNanos {} // Present the fully expanded tile first.
         }
         progress.snapTo(1f)
+        if (!attempted) launched = handoff()
         // Leave the expanded tile visible until Android covers Home. If launch stays on Home,
         // release the overlay anyway so there is no dead screen.
-        if (handoff()) delay(500L)
+        if (launched) delay(500L)
         close()
     }
 

@@ -2,6 +2,7 @@ package io.github.pslyman.stylerunner
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -80,6 +81,7 @@ data class Tile(
     val rows: Int = 1,
     val backgroundColor: Int? = null,
     val textColor: Int? = null,
+    val aeroAccent: Boolean = false,
 ) {
     val region = GridRegion(cell, columns, rows)
     val right get() = region.right
@@ -205,13 +207,25 @@ class HomeStore(context: Context) {
     internal var iconPackPackage by mutableStateOf(preferences.getString("iconPack", null))
         private set
     internal var background by mutableStateOf(
-        HomeBackground(preferences.getInt("backgroundColor", DEFAULT_BACKGROUND_COLOR), preferences.getString("backgroundImage", null)),
+        HomeBackground(
+            preferences.getInt("backgroundColor", DEFAULT_BACKGROUND_COLOR),
+            preferences.getString("backgroundImage", null),
+            useImage = preferences.getBoolean("backgroundUsesImage", true),
+        ),
     )
         private set
     private var localWallpaperId by mutableStateOf(
         if (preferences.contains("localWallpaperId")) preferences.getInt("localWallpaperId", -1) else null,
     )
     internal val usesSystemWallpaper get() = localWallpaperId == null
+    internal var aero by mutableStateOf(
+        AeroSettings(
+            enabled = preferences.getBoolean("aeroEnabled", false),
+            glassStrength = preferences.getInt("aeroGlassStrength", AeroSettings().glassStrength).coerceIn(0, 100),
+            customAccent = if (preferences.contains("aeroCustomAccent")) preferences.getInt("aeroCustomAccent", AERO_FALLBACK_ACCENT) else null,
+        ),
+    )
+        private set
     internal var fontSizes by mutableStateOf(
         FontSizes(
             notes = preferences.getInt("noteFontScale", 100).coerceIn(75, 150),
@@ -221,7 +235,9 @@ class HomeStore(context: Context) {
         private set
     internal var importingImage by mutableStateOf(false)
         private set
-    var showScreenHeaders by mutableStateOf(preferences.getBoolean("showScreenHeaders", true))
+    internal var screenHeaders by mutableStateOf(
+        ScreenHeaders.restore(preferences.getString("screenHeaders", null), preferences.getBoolean("showScreenHeaders", true)),
+    )
         private set
     var tileLabelPosition by mutableStateOf(
         TileLabelPosition.entries.find { it.name == preferences.getString("tileLabelPosition", null) }
@@ -232,12 +248,17 @@ class HomeStore(context: Context) {
         DrawerSettings(preferences.getBoolean("drawerGrid", false), preferences.getBoolean("drawerKeyboard", false)),
     )
         private set
-    var motionSettings by mutableStateOf(
+    internal var motionSettings by mutableStateOf(
         MotionSettings(
             bendTiles = preferences.getBoolean("bendTiles", true),
             launch = TileLaunch.available.find { it.name == preferences.getString("tileLaunch", null) }
                 ?: TileLaunch.TILE_FEEDBACK,
             returnToTile = preferences.getBoolean("returnToTile", true),
+            durations = MotionAnimation.entries.mapNotNull { animation ->
+                val duration = preferences.getInt(animation.preferenceKey, animation.defaultMillis)
+                    .coerceIn(animationDurationRange)
+                if (duration == animation.defaultMillis) null else animation to duration
+            }.toMap(),
         ),
     )
         private set
@@ -315,14 +336,39 @@ class HomeStore(context: Context) {
     }
 
     fun updateColors(updated: HomeColors) {
-        preferences.edit {
-            putInt("tileColor", updated.tile)
-            putInt("textColor", updated.text)
-            putBoolean("tileGradient", updated.gradient.enabled)
-            putInt("tileGradientStart", updated.gradient.start)
-            putInt("tileGradientEnd", updated.gradient.end)
-        }
+        preferences.edit { writeColors(updated) }
         colors = updated
+    }
+
+    internal fun updateAero(updated: AeroSettings) {
+        preferences.edit {
+            putBoolean("aeroEnabled", updated.enabled)
+            putInt("aeroGlassStrength", updated.glassStrength)
+            val custom = updated.customAccent
+            if (custom == null) remove("aeroCustomAccent") else putInt("aeroCustomAccent", custom)
+        }
+        aero = updated
+    }
+
+    internal fun applyTheme(preset: HomeThemePreset) {
+        val solid = preset.backgroundColor
+        val updated = if (solid == null) background else background.copy(color = solid, useImage = false)
+        val wallpaperId = if (preset.usesAero) localWallpaperId else solid?.let { images.systemWallpaperId() }
+        preferences.edit {
+            writeColors(preset.colors)
+            putInt("tileCornerRadius", preset.cornerRadius)
+            putString("tileLabelPosition", preset.labelPosition.name)
+            putString("screenHeaders", preset.headers.name)
+            if (preset.usesAero) putBoolean("aeroEnabled", true)
+            writeBackground(updated, wallpaperId)
+        }
+        colors = preset.colors
+        if (preset.usesAero) aero = aero.copy(enabled = true)
+        tileCornerRadius = preset.cornerRadius
+        tileLabelPosition = preset.labelPosition
+        screenHeaders = preset.headers
+        background = updated
+        localWallpaperId = wallpaperId
     }
 
     internal fun updateFontSizes(updated: FontSizes) {
@@ -333,7 +379,9 @@ class HomeStore(context: Context) {
         fontSizes = updated
     }
 
-    internal fun setBackgroundColor(color: Int) = updateBackground(HomeBackground(color))
+    internal fun setBackgroundColor(color: Int) = updateBackground(background.copy(color = color, useImage = false))
+
+    internal fun useSavedBackgroundImage() = updateBackground(background.copy(useImage = true))
 
     internal fun refreshSystemWallpaper() {
         if (localWallpaperId?.let { it != images.systemWallpaperId() } == true) useSystemWallpaper()
@@ -400,7 +448,7 @@ class HomeStore(context: Context) {
                 var retained = false
                 try {
                     withContext(Dispatchers.Main) {
-                        updateBackground(background.copy(image = id))
+                        updateBackground(background.copy(image = id, useImage = true))
                         retained = true
                     }
                     true
@@ -416,19 +464,15 @@ class HomeStore(context: Context) {
     private fun updateBackground(updated: HomeBackground) {
         val oldImage = background.image
         val wallpaperId = images.systemWallpaperId()
-        preferences.edit {
-            putInt("backgroundColor", updated.color)
-            putString("backgroundImage", updated.image)
-            putInt("localWallpaperId", wallpaperId)
-        }
+        preferences.edit { writeBackground(updated, wallpaperId) }
         background = updated
         localWallpaperId = wallpaperId
         if (oldImage != updated.image) images.remove(oldImage)
     }
 
-    fun updateScreenHeaders(visible: Boolean) {
-        preferences.edit { putBoolean("showScreenHeaders", visible) }
-        showScreenHeaders = visible
+    internal fun updateScreenHeaders(mode: ScreenHeaders) {
+        preferences.edit { putString("screenHeaders", mode.name) }
+        screenHeaders = mode
     }
 
     fun updateTileLabelPosition(position: TileLabelPosition) {
@@ -444,11 +488,15 @@ class HomeStore(context: Context) {
         drawerSettings = updated
     }
 
-    fun updateMotionSettings(updated: MotionSettings) {
+    internal fun updateMotionSettings(updated: MotionSettings) {
         preferences.edit {
             putBoolean("bendTiles", updated.bendTiles)
             putString("tileLaunch", updated.launch.name)
             putBoolean("returnToTile", updated.returnToTile)
+            for (animation in MotionAnimation.entries) {
+                val duration = updated.durations[animation]
+                if (duration == null) remove(animation.preferenceKey) else putInt(animation.preferenceKey, duration)
+            }
         }
         motionSettings = updated
     }
@@ -500,7 +548,9 @@ class HomeStore(context: Context) {
 
 data class HomeColors(val tile: Int, val text: Int, val gradient: TileGradient = TileGradient())
 
-internal data class HomeBackground(val color: Int, val image: String? = null)
+internal data class HomeBackground(val color: Int, val image: String? = null, val useImage: Boolean = true) {
+    val visibleImage get() = image.takeIf { useImage }
+}
 internal data class FontSizes(val notes: Int = 100, val appLabels: Int = 100)
 
 data class DrawerSettings(val grid: Boolean, val autoKeyboard: Boolean)
@@ -509,6 +559,21 @@ private fun Map<String, String>.withAlias(component: ComponentName, name: String
     val key = component.flattenToString()
     val alias = name.trim()
     return if (alias.isEmpty()) this - key else this + (key to alias)
+}
+
+private fun SharedPreferences.Editor.writeColors(colors: HomeColors) {
+    putInt("tileColor", colors.tile)
+    putInt("textColor", colors.text)
+    putBoolean("tileGradient", colors.gradient.enabled)
+    putInt("tileGradientStart", colors.gradient.start)
+    putInt("tileGradientEnd", colors.gradient.end)
+}
+
+private fun SharedPreferences.Editor.writeBackground(background: HomeBackground, wallpaperId: Int?) {
+    putInt("backgroundColor", background.color)
+    putString("backgroundImage", background.image)
+    putBoolean("backgroundUsesImage", background.useImage)
+    if (wallpaperId == null) remove("localWallpaperId") else putInt("localWallpaperId", wallpaperId)
 }
 
 internal fun pagesToJson(pages: List<HomePage>): JSONArray = JSONArray(pages.map { page ->
@@ -528,7 +593,11 @@ internal fun pagesFromJson(array: JSONArray): List<HomePage> = List(array.length
         id = page.getString("id"),
         number = page.getInt("number"),
         columns = page.getInt("columns"),
-        tiles = List(tiles.length()) { tileFromJson(tiles.getJSONObject(it)) },
+        tiles = (0 until tiles.length()).mapNotNull { index ->
+            val tile = tiles.getJSONObject(index)
+            // Older layouts and backups may contain the retired built-in clock.
+            if (tile.has("clock")) null else tileFromJson(tile)
+        },
         name = page.optString("name").takeIf { it.isNotBlank() },
         rowCount = page.optInt("rows").takeIf { it > 0 },
     )
@@ -541,6 +610,7 @@ internal fun Tile.toJson(): JSONObject = JSONObject()
     .put("height", rows)
     .put("backgroundColor", backgroundColor)
     .put("textColor", textColor)
+    .put("aeroAccent", aeroAccent.takeIf { it })
     .apply {
         when (val item = content) {
             is TileContent.Shortcut -> {
@@ -604,5 +674,6 @@ internal fun tileFromJson(value: JSONObject): Tile {
         value.getInt("height"),
         backgroundColor = value.optInt("backgroundColor").takeIf { value.has("backgroundColor") },
         textColor = value.optInt("textColor").takeIf { value.has("textColor") },
+        aeroAccent = value.optBoolean("aeroAccent"),
     )
 }

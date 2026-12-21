@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +72,7 @@ internal fun AppDrawer(
     settings: DrawerSettings,
     ready: Boolean,
     onClose: () -> Unit,
+    onSettings: () -> Unit,
     onCustomize: (AppEntry) -> Unit,
     onOpen: (AppEntry, String, Rect?) -> Unit,
 ) {
@@ -79,10 +81,7 @@ internal fun AppDrawer(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val search = query.trim()
-    val results = remember(apps, aliases, search) {
-        apps?.filter { search.isEmpty() || it.displayName(aliases).contains(search, true) || it.label.contains(search, true) }
-            ?.sortedBy { search.isNotEmpty() && !it.displayName(aliases).startsWith(search, true) }
-    }
+    val results = remember(apps, aliases, search) { apps?.matchingApps(aliases, search) }
     val openFirst = {
         if (search.isNotEmpty()) results?.firstOrNull()?.let {
             focusManager.clearFocus()
@@ -99,8 +98,13 @@ internal fun AppDrawer(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TextButton(onClick = onClose, modifier = Modifier.padding(horizontal = 12.dp)) {
-            Text(stringResource(R.string.home))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onClose) { Text(stringResource(R.string.home)) }
+            OutlinedButton(onClick = onSettings, enabled = ready) { Text(stringResource(R.string.settings)) }
         }
         OutlinedTextField(
             value = query,
@@ -136,6 +140,21 @@ internal fun AppDrawer(
             )
         }
     }
+}
+
+private fun List<AppEntry>.matchingApps(aliases: Map<String, String>, search: String): List<AppEntry> {
+    if (search.isEmpty()) return this
+    val prefixes = mutableListOf<AppEntry>()
+    val otherMatches = mutableListOf<AppEntry>()
+    for (entry in this) {
+        val name = entry.displayName(aliases)
+        when {
+            name.startsWith(search, ignoreCase = true) -> prefixes.add(entry)
+            name.contains(search, ignoreCase = true) || entry.label.contains(search, ignoreCase = true) -> otherMatches.add(entry)
+        }
+    }
+    prefixes.addAll(otherMatches)
+    return prefixes
 }
 
 @Composable

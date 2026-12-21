@@ -52,20 +52,19 @@ internal class ShortcutOrigin {
 }
 
 internal fun TileLaunch.options(source: View, tileBounds: Rect?): Bundle? {
-    if (this == TileLaunch.TILE_FEEDBACK || this == TileLaunch.SYSTEM ||
-        tileBounds == null || !source.isAttachedToWindow
-    ) return null
+    if (this == TileLaunch.TILE_FADE) {
+        return ActivityOptions.makeCustomAnimation(source.context, R.anim.shortcut_fade_in, R.anim.shortcut_hold_tile).toBundle()
+    }
+    if ((this != TileLaunch.SCALE && this != TileLaunch.CLIP) || tileBounds == null || !source.isAttachedToWindow) return null
     val location = IntArray(2)
     source.getLocationOnScreen(location)
     val x = tileBounds.left - location[0]
     val y = tileBounds.top - location[1]
     val width = tileBounds.width()
     val height = tileBounds.height()
-    return when (this) {
-        TileLaunch.TILE_FEEDBACK, TileLaunch.SYSTEM -> null
-        TileLaunch.SCALE -> ActivityOptions.makeScaleUpAnimation(source, x, y, width, height).toBundle()
-        TileLaunch.CLIP -> ActivityOptions.makeClipRevealAnimation(source, x, y, width, height).toBundle()
-    }
+    val options = if (this == TileLaunch.SCALE) ActivityOptions.makeScaleUpAnimation(source, x, y, width, height)
+    else ActivityOptions.makeClipRevealAnimation(source, x, y, width, height)
+    return options.toBundle()
 }
 
 internal class ShortcutReturn(private val user: UserHandle) {

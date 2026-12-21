@@ -157,8 +157,12 @@ internal fun TileEditor(
             title = { Text(stringResource(R.string.add_tile)) },
             text = {
                 Column {
-                    MenuAction(stringResource(R.string.app_shortcut)) { picker = TileType.APP }
-                    MenuAction(stringResource(R.string.widget)) { picker = TileType.WIDGET }
+                    MenuAction(
+                        stringResource(R.string.app_shortcut), stringResource(R.string.app_shortcut_description), opensPage = true,
+                    ) { picker = TileType.APP }
+                    MenuAction(
+                        stringResource(R.string.widget), stringResource(R.string.widget_description), opensPage = true,
+                    ) { picker = TileType.WIDGET }
                 }
             },
             confirmButton = { CancelButton(onClose) },
@@ -210,6 +214,7 @@ private fun ShortcutOptions(
                 ColorOption(stringResource(R.string.tile_color), tile.backgroundColor ?: colors.tile) {
                     target = ColorTarget.TILE
                 }
+                AeroTileOption(tile) { tile = it }
                 ColorOption(stringResource(R.string.tile_text_color), tile.textColor ?: colors.text) {
                     target = ColorTarget.TEXT
                 }
@@ -272,6 +277,7 @@ private fun WidgetOptions(
                 ColorOption(stringResource(R.string.tile_color), tile.backgroundColor ?: colors.tile) {
                     target = ColorTarget.TILE
                 }
+                AeroTileOption(tile) { tile = it }
                 if (native == null) {
                     ColorOption(stringResource(R.string.tile_text_color), tile.textColor ?: colors.text) {
                         target = ColorTarget.TEXT
@@ -322,7 +328,8 @@ private fun FolderOptions(
                         tile = tile.copy(content = folder.copy(name = it))
                     }
                     TileSizeOptions(page, tile) { tile = it }
-                    MenuAction(stringResource(R.string.choose_folder_apps)) { chooseApps = true }
+                    AeroTileOption(tile) { tile = it }
+                    MenuAction(stringResource(R.string.choose_folder_apps), opensPage = true) { chooseApps = true }
                     for (member in folder.apps) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(aliases[member.component.flattenToString()] ?: member.label, Modifier.weight(1f))

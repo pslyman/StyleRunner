@@ -3,21 +3,30 @@ package io.github.pslyman.stylerunner
 import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
@@ -25,12 +34,19 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -52,10 +68,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect as ComposeRect
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -64,18 +86,21 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.Collator
 import kotlin.math.abs
 
@@ -86,7 +111,11 @@ private val homeColors = darkColorScheme(
     surfaceVariant = Color(0xFF242B30),
 )
 
-private val pageSnap = tween<Float>(375, easing = FastOutSlowInEasing)
+private val navigationFade = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.55f to Color.Black.copy(alpha = 0.24f),
+    1f to Color.Black.copy(alpha = 0.85f),
+)
 
 @Composable
 internal fun HomeWorkspace(
@@ -95,6 +124,7 @@ internal fun HomeWorkspace(
     apps: List<AppEntry>?,
     canSetHome: Boolean,
     wallpaperSupported: Boolean,
+    systemWallpaperAccent: Int?,
     homeRequests: Int,
     returnRequests: Int,
     returnMotion: HomeReturnMotion,
@@ -105,24 +135,46 @@ internal fun HomeWorkspace(
     configBusy: Boolean,
     onConfigExport: () -> Unit,
     onConfigImport: () -> Unit,
-    onOpenApp: (ComponentName, String, Rect?, ShortcutOrigin?) -> Boolean,
+    onOpenApp: (ComponentName, String, Rect?, ShortcutOrigin?, TileLaunch) -> Boolean,
 ) {
     val pages = store.pages
     val aliases = store.aliases
     val colors = store.colors
+    val headers = store.screenHeaders
+    val motion = store.motionSettings
+    val pageSwipeMillis = motion.duration(MotionAnimation.PAGE_SWIPE)
+    val pageSnap = remember(pageSwipeMillis) { tween<Float>(pageSwipeMillis, easing = FastOutSlowInEasing) }
+    val showWallpaper = wallpaperSupported && store.usesSystemWallpaper
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val aeroSettings = store.aero
+    val wallpaperAccent = if (aeroSettings.enabled || showSettings) aeroWallpaperAccent(store, showWallpaper, systemWallpaperAccent)
+    else AERO_FALLBACK_ACCENT
+    val aero = remember(aeroSettings, wallpaperAccent) { aeroSettings.takeIf { it.enabled }?.palette(wallpaperAccent) }
+    val scheme = remember(aero?.controlAccent, aero?.controlContainer) {
+        if (aero == null) homeColors else homeColors.copy(
+            primary = aero.controlAccent,
+            onPrimary = Color(AERO_BASE_COLOR),
+            primaryContainer = aero.controlContainer,
+            onPrimaryContainer = Color(DEFAULT_TEXT_COLOR),
+            secondaryContainer = aero.controlContainer,
+            onSecondaryContainer = Color(DEFAULT_TEXT_COLOR),
+        )
+    }
     val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0)) {
         store.pages.size
     }
     val pageStates = rememberSaveableStateHolder()
     val startScroll = rememberLazyListState()
+    val drawerOrigins = remember { DrawerTileOrigins() }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val scope = rememberCoroutineScope()
-    val changePage: (Int) -> Unit = remember(pager, scope) {
+    var resetPending by remember { mutableStateOf(false) }
+    val changePage: (Int) -> Unit = remember(pager, scope, pageSnap) {
         { page ->
             scope.launch {
                 val origin = pager.settledPage
                 withFrameNanos {} // Let the native drag finish processing the release first.
-                if (pager.settledPage == origin && pager.targetPage != page && page in 0 until pager.pageCount) {
+                if (!resetPending && pager.settledPage == origin && pager.targetPage != page && page in 0 until pager.pageCount) {
                     pager.animateScrollToPage(page, animationSpec = pageSnap)
                 }
             }
@@ -144,12 +196,12 @@ internal fun HomeWorkspace(
             panelVisible = false
         }
     }
+    val onPanelClosed = { panel = null }
     var measuredRows by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var rowsPageId by remember { mutableStateOf<String?>(null) }
     var showHomeMenu by remember { mutableStateOf(false) }
     var showEditMenu by remember { mutableStateOf(false) }
     var showColumns by remember { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
     var screenToEdit by remember { mutableStateOf<HomePage?>(null) }
     var appToCustomize by remember { mutableStateOf<AppEntry?>(null) }
     var tileEdit by remember { mutableStateOf<TileEdit?>(null) }
@@ -166,24 +218,45 @@ internal fun HomeWorkspace(
         orderedApps?.filterNot { it.component.flattenToString() in hidden }
     }
     val openPanel = { request: TilePanelRequest ->
-        if (panel == null && shortcutLaunch == null) {
-            if (request.content == TileContent.AllApps) {
+        if (panel == null && shortcutLaunch == null && !resetPending) {
+            panel = if (request.content == TileContent.AllApps) {
+                // Use the same tile bounds on close even if the keyboard remeasures Home.
+                val source = request.origin()
                 focus.clearFocus()
                 keyboard?.hide()
-            }
-            panel = request
+                request.copy(origin = { source })
+            } else request
             panelVisible = true
+        }
+    }
+    val openShortcut: (ShortcutVisual, ShortcutOrigin, Drawable?) -> Unit = { tile, origin, icon ->
+        if (shortcutLaunch == null && panel == null) {
+            val style = motion.launch
+            val bounds = origin.screenBounds()
+            val source = if (style.expandsTile && ValueAnimator.areAnimatorsEnabled()) {
+                origin.windowBounds(requireWholeTile = !tile.allowClippedSource)
+            } else null
+            if (source == null) {
+                val fallback = if (style.expandsTile && style != TileLaunch.TILE_FEEDBACK) TileLaunch.SYSTEM else style
+                onOpenApp(tile.item.component, tile.label, bounds, origin, fallback)
+            } else {
+                shortcutLaunch = ShortcutLaunch(
+                    tile, origin, source, bounds, icon?.constantState?.newDrawable(resources)?.mutate(),
+                    motion.duration(MotionAnimation.APP_LAUNCH), style,
+                )
+            }
         }
     }
     val dispatchGesture by rememberUpdatedState<(HomeGesture) -> Unit> { gesture ->
         val binding = store.gestures.getValue(gesture)
         when (binding.action) {
-            GestureAction.DRAWER -> openPanel(
-                TilePanelRequest(TileContent.AllApps, { ComposeRect.Zero }, homeColors.background, Color(colors.text)),
-            )
+            GestureAction.DRAWER -> {
+                val origin = store.pages.getOrNull(pager.currentPage)?.let(drawerOrigins::visibleOn)
+                openPanel(origin ?: TilePanelRequest(TileContent.AllApps, { ComposeRect.Zero }, homeColors.background, Color(colors.text)))
+            }
             GestureAction.APP -> binding.component?.let { component ->
                 val label = aliases[component.flattenToString()] ?: entries[component]?.label ?: component.packageName
-                onOpenApp(component, label, null, null)
+                onOpenApp(component, label, null, null, TileLaunch.SYSTEM)
             }
             GestureAction.NONE -> Unit
             else -> onSystemGesture(binding.action)
@@ -193,13 +266,12 @@ internal fun HomeWorkspace(
     val onEmptyDoubleTap: () -> Unit = remember { { dispatchGesture(HomeGesture.EMPTY_DOUBLE_TAP) } }
     val returnRequest = returnMotion.request
     LaunchedEffect(returnRequest) {
-        if (returnRequest > 0) returnMotion.play(returnRequest)
+        if (returnRequest > 0) returnMotion.play(returnRequest, motion.duration(MotionAnimation.APP_RETURN))
     }
 
     val resetHome: () -> Unit = {
         focus.clearFocus(force = true)
         keyboard?.hide()
-        panel = null
         panelVisible = false
         shortcutLaunch = null
         editing = false
@@ -211,8 +283,46 @@ internal fun HomeWorkspace(
         screenToEdit = null
         appToCustomize = null
         tileEdit = null
-        startScroll.requestScrollToItem(0)
-        pager.requestScrollToPage(store.pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0))
+        resetPending = true
+    }
+    // Keep the current page in place until the panel has animated back to its tile.
+    val readyToReset = resetPending && panel == null
+    LaunchedEffect(readyToReset) {
+        if (!readyToReset) return@LaunchedEffect
+        try {
+            val start = store.pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0)
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                val duration = motion.duration(MotionAnimation.TO_START)
+                if (pager.getOffsetDistanceInPages(start) != 0f || pager.isScrollInProgress) {
+                    // The default pager animation jumps ahead before animating a long trip.
+                    val returnToStartSlide = tween<Float>(duration, easing = FastOutSlowInEasing)
+                    pager.scroll {
+                        with(pager) { updateTargetPage(start) }
+                        val layout = pager.layoutInfo
+                        val distance = pager.getOffsetDistanceInPages(start) * (layout.pageSize + layout.pageSpacing)
+                        var scrolled = 0f
+                        animate(0f, distance, animationSpec = returnToStartSlide) { position, _ ->
+                            scrolled += scrollBy(position - scrolled)
+                        }
+                        with(pager) { updateCurrentPage(start) }
+                    }
+                }
+                if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0 ||
+                    startScroll.isScrollInProgress
+                ) {
+                    // The lazy list owns its spring; scale it without replacing Android's own motion setting.
+                    val systemScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+                    withContext(object : MotionDurationScale {
+                        override val scaleFactor = systemScale * duration / MotionAnimation.TO_START.defaultMillis
+                    }) { startScroll.animateScrollToItem(0) }
+                }
+            } else {
+                pager.scrollToPage(start)
+                startScroll.scrollToItem(0)
+            }
+        } finally {
+            resetPending = false
+        }
     }
     LaunchedEffect(homeRequests) {
         if (homeRequests > 0) resetHome()
@@ -231,8 +341,7 @@ internal fun HomeWorkspace(
 
     BackHandler(onBack = resetHome)
 
-    HomeTheme(resetHome) {
-        val showWallpaper = wallpaperSupported && store.usesSystemWallpaper
+    HomeTheme(resetHome, scheme) {
         Surface(
             color = if (showWallpaper) Color.Transparent else MaterialTheme.colorScheme.background,
             contentColor = Color(colors.text),
@@ -243,19 +352,35 @@ internal fun HomeWorkspace(
                 else Modifier
                 // Keep the tile grid in place while an overlay reacts to the keyboard.
                 val homeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                Column(Modifier.fillMaxSize().windowInsetsPadding(homeInsets).then(accessibility)) {
-                    if (canSetHome) {
-                        TextButton(
-                            onClick = onSetHome,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            Text(stringResource(R.string.set_default_home))
+                val barPadding = homeInsets.asPaddingValues()
+                val statusPadding = barPadding.calculateTopPadding()
+                val bottomPadding = barPadding.calculateBottomPadding()
+                HomeHeaderOverlay(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(homeInsets.only(WindowInsetsSides.Horizontal))
+                        .then(accessibility),
+                    topInset = statusPadding,
+                    showHeader = canSetHome || headers == ScreenHeaders.NAVIGATION_ROW,
+                    header = {
+                        Column(Modifier.fillMaxWidth().padding(top = statusPadding)) {
+                            if (canSetHome) {
+                                TextButton(
+                                    onClick = onSetHome,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                ) {
+                                    Text(stringResource(R.string.set_default_home))
+                                }
+                            }
+                            if (headers == ScreenHeaders.NAVIGATION_ROW) {
+                                WorkspaceHeaders(pages, pager, Color(colors.text), changePage)
+                            }
                         }
-                    }
+                    },
+                ) { topPadding ->
                     HorizontalPager(
                         state = pager,
-                        modifier = Modifier.weight(1f),
-                        userScrollEnabled = panel == null,
+                        modifier = Modifier.fillMaxSize(),
+                        userScrollEnabled = panel == null && !resetPending,
                         key = { store.pages.getOrNull(it)?.id ?: it },
                         flingBehavior = PagerDefaults.flingBehavior(
                             pager, snapAnimationSpec = pageSnap, snapPositionalThreshold = 0.25f,
@@ -264,37 +389,47 @@ internal fun HomeWorkspace(
                         val page = store.pages.getOrNull(index) ?: return@HorizontalPager
                         pageStates.SaveableStateProvider(page.id) {
                             val scroll = if (page.id == START_PAGE_ID) startScroll else rememberLazyListState()
-                            val homeSwipes = if (!editing && panel == null && shortcutLaunch == null &&
+                            val homeSwipes = if (!editing && !resetPending && panel == null && shortcutLaunch == null &&
                                 !showHomeMenu && !showSettings
                             ) Modifier.homeSwipes(scroll, pager, direction, changePage, handleGesture) else Modifier
-                            Column(Modifier.fillMaxSize().then(homeSwipes)) {
-                                if (store.showScreenHeaders) {
+                            HomeHeaderOverlay(
+                                Modifier.fillMaxSize().then(homeSwipes),
+                                topInset = topPadding,
+                                showHeader = headers == ScreenHeaders.PER_PAGE,
+                                header = {
                                     PageHeading(
                                         title = page.name ?: defaultScreenName(page),
-                                        modifier = Modifier.graphicsLayer {
+                                        modifier = Modifier.padding(top = topPadding).graphicsLayer {
                                             val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
                                             translationX = -direction * offset * size.width * 0.25f
                                             alpha = 1f - abs(offset)
                                         },
                                     )
-                                }
+                                },
+                            ) { gridTopPadding ->
                                 HomeGrid(
                                     page = page,
                                     scroll = scroll,
+                                    contentPadding = PaddingValues(top = gridTopPadding, bottom = bottomPadding),
+                                    modifier = Modifier.shadeBehindHeader(scroll, statusPadding, gridTopPadding),
                                     entries = entries,
                                     aliases = aliases,
                                     colors = colors,
+                                    aero = aero,
                                     store = store,
                                     widgets = widgets,
+                                    drawerOrigins = drawerOrigins,
                                     editing = editing,
-                                    bendTiles = store.motionSettings.bendTiles && panel == null,
-                                    expandOnLaunch = store.motionSettings.launch == TileLaunch.TILE_FEEDBACK,
+                                    bendTiles = motion.bendTiles && panel == null,
+                                    expandOnLaunch = motion.launch.expandsTile,
                                     returnMotion = returnMotion,
                                     onEmptyLongPress = { showHomeMenu = true },
                                     onEmptyDoubleTap = onEmptyDoubleTap.takeIf {
                                         !editing && panel == null && shortcutLaunch == null &&
                                             store.gestures.getValue(HomeGesture.EMPTY_DOUBLE_TAP).action != GestureAction.NONE
                                     },
+                                    onEditHome = { editing = true },
+                                    onSettings = { showSettings = true },
                                     onAdd = { tileEdit = TileEdit(page.id, it) },
                                     onAddRegion = { region ->
                                         if (page.canPlace(region)) {
@@ -308,27 +443,18 @@ internal fun HomeWorkspace(
                                     },
                                     onMove = { from, to -> store.moveTile(page.id, from, to) },
                                     onEdit = { tileEdit = TileEdit(page.id, it.cell, it) },
-                                    onOpenApp = { tile, origin, icon ->
-                                        if (shortcutLaunch == null && panel == null) {
-                                            val bounds = origin.screenBounds()
-                                            val source = if (store.motionSettings.launch == TileLaunch.TILE_FEEDBACK &&
-                                                ValueAnimator.areAnimatorsEnabled()
-                                            ) origin.windowBounds(requireWholeTile = !tile.allowClippedSource) else null
-                                            if (source == null) {
-                                                onOpenApp(tile.item.component, tile.label, bounds, origin)
-                                            } else {
-                                                shortcutLaunch = ShortcutLaunch(
-                                                    tile, origin, source, bounds,
-                                                    icon?.constantState?.newDrawable(resources)?.mutate(),
-                                                )
-                                            }
-                                        }
-                                    },
+                                    onOpenApp = openShortcut,
                                     onOpenPanel = openPanel,
                                 )
                             }
                         }
                     }
+                }
+                if (bottomPadding > 0.dp) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .height(bottomPadding + 16.dp).background(navigationFade),
+                    )
                 }
                 if (editing) {
                     val page = pages[pager.currentPage.coerceIn(pages.indices)]
@@ -368,28 +494,35 @@ internal fun HomeWorkspace(
                     }
                 }
                 panel?.let { request ->
+                    val duration = motion.duration(MotionAnimation.TILE_PANEL)
                     when (val content = request.content) {
                         TileContent.AllApps -> {
-                            TilePanel(request, panelVisible, onClosed = { panel = null }) { ready ->
+                            TilePanel(request, panelVisible, duration, onClosed = onPanelClosed) { ready ->
                                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                                     AppDrawer(
                                         drawerApps, aliases, store.drawerSettings, ready,
                                         onClose = closePanel,
+                                        onSettings = {
+                                            closePanel()
+                                            showSettings = true
+                                        },
                                         onCustomize = { appToCustomize = it },
-                                        onOpen = { entry, label, bounds -> onOpenApp(entry.component, label, bounds, null) },
+                                        onOpen = { entry, label, bounds ->
+                                            onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)
+                                        },
                                     )
                                 }
                             }
                         }
                         is TileContent.Folder -> {
-                            TilePanel(request, panelVisible, onClosed = { panel = null }, onDismiss = closePanel) {
+                            TilePanel(request, panelVisible, duration, onClosed = onPanelClosed, onDismiss = closePanel) {
                                 FolderContents(content, entries, aliases, closePanel) { entry, label, bounds ->
-                                    if (onOpenApp(entry.component, label, bounds, null)) closePanel()
+                                    if (onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)) closePanel()
                                 }
                             }
                         }
                         is TileContent.StickyNote -> {
-                            NotePanel(request, store, panelVisible, closePanel, onClosed = { panel = null })
+                            NotePanel(request, store, panelVisible, duration, closePanel, onClosed = onPanelClosed)
                         }
                         else -> Unit
                     }
@@ -401,7 +534,10 @@ internal fun HomeWorkspace(
                             // A navigation event can cancel the launch while the overlay is animating.
                             if (shortcutLaunch !== request) false else {
                                 handedOff = true
-                                onOpenApp(request.visual.item.component, request.visual.label, request.screenBounds, request.origin)
+                                onOpenApp(
+                                    request.visual.item.component, request.visual.label,
+                                    request.screenBounds, request.origin, request.style,
+                                )
                             }
                         },
                         onClosed = { if (shortcutLaunch === request) shortcutLaunch = null },
@@ -423,7 +559,10 @@ internal fun HomeWorkspace(
                             editing = !editing
                             showHomeMenu = false
                         }
-                        MenuAction(stringResource(R.string.settings), description = stringResource(R.string.settings_description)) {
+                        MenuAction(
+                            stringResource(R.string.settings),
+                            description = stringResource(R.string.settings_description), opensPage = true,
+                        ) {
                             showHomeMenu = false
                             showSettings = true
                         }
@@ -443,7 +582,7 @@ internal fun HomeWorkspace(
 
         if (showSettings) {
             LauncherSettings(
-                store, orderedApps, onPickBackground, onAccessibilitySettings,
+                store, orderedApps, wallpaperAccent, onPickBackground, onAccessibilitySettings,
                 onConfigExport, onConfigImport, onClose = { showSettings = false },
             )
         }
@@ -559,9 +698,95 @@ internal fun HomeWorkspace(
 }
 
 @Composable
-private fun HomeTheme(resetHome: () -> Unit, content: @Composable () -> Unit) {
+private fun HomeTheme(resetHome: () -> Unit, scheme: ColorScheme, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalHomeReset provides resetHome) {
-        MaterialTheme(colorScheme = homeColors, content = content)
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
+}
+
+@Composable
+private fun HomeHeaderOverlay(
+    modifier: Modifier,
+    topInset: Dp,
+    showHeader: Boolean,
+    header: @Composable () -> Unit,
+    content: @Composable (Dp) -> Unit,
+) {
+    if (!showHeader) {
+        Box(modifier) { content(topInset) }
+        return
+    }
+    SubcomposeLayout(modifier) { constraints ->
+        // Measure the fixed header for the list's content padding without clipping its viewport.
+        val heading = subcompose("header", header).single().measure(constraints.copy(minHeight = 0))
+        val topPadding = maxOf(topInset, heading.height.toDp())
+        val body = subcompose("content") { content(topPadding) }.single().measure(constraints)
+        layout(body.width, body.height) {
+            body.placeRelative(0, 0)
+            heading.placeRelative(0, 0)
+        }
+    }
+}
+
+private fun Modifier.shadeBehindHeader(scroll: LazyListState, status: Dp, headerBottom: Dp): Modifier {
+    if (headerBottom <= status) return this
+    return drawWithCache {
+        val statusBottom = status.toPx()
+        val headerEnd = headerBottom.toPx()
+        val fadeEnd = headerEnd + 14.dp.toPx()
+        val shadedStart = (statusBottom + 12.dp.toPx()).coerceAtMost(headerEnd)
+        val ramp = 24.dp.toPx()
+        val brush = Brush.verticalGradient(
+            0f to Color.Transparent,
+            statusBottom / fadeEnd to Color.Black.copy(alpha = 0.24f),
+            shadedStart / fadeEnd to Color.Black.copy(alpha = 0.76f),
+            headerEnd / fadeEnd to Color.Black.copy(alpha = 0.76f),
+            1f to Color.Transparent,
+            endY = fadeEnd,
+        )
+        onDrawWithContent {
+            drawContent()
+            val amount = if (scroll.firstVisibleItemIndex > 0) 1f
+            else (scroll.firstVisibleItemScrollOffset / ramp).coerceAtMost(1f)
+            if (amount > 0f) drawRect(brush, size = Size(size.width, minOf(size.height, fadeEnd)), alpha = amount)
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceHeaders(pages: List<HomePage>, pager: PagerState, color: Color, onSelect: (Int) -> Unit) {
+    val selected = pager.currentPage.coerceIn(pages.indices)
+    val row = rememberLazyListState(initialFirstVisibleItemIndex = selected)
+    LaunchedEffect(selected, pages) {
+        val layout = row.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == selected }
+        if (item == null || item.offset < layout.viewportStartOffset || item.offset + item.size > layout.viewportEndOffset) {
+            if (ValueAnimator.areAnimatorsEnabled()) row.animateScrollToItem(selected)
+            else row.scrollToItem(selected)
+        }
+    }
+    LazyRow(
+        Modifier.fillMaxWidth().selectableGroup(), state = row,
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
+            Box(
+                Modifier.widthIn(max = 245.dp).heightIn(min = 56.dp)
+                    .selectable(selected = index == selected, role = Role.Tab, onClick = { onSelect(index) })
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    page.name ?: defaultScreenName(page),
+                    modifier = Modifier.graphicsLayer {
+                        alpha = 1f - abs(pager.getOffsetDistanceInPages(index)).coerceAtMost(1f) * 0.40f
+                    },
+                    color = color, fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Light,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

@@ -56,6 +56,7 @@ import kotlin.math.roundToInt
 internal fun TilePanel(
     request: TilePanelRequest,
     visible: Boolean,
+    durationMillis: Int,
     onClosed: () -> Unit,
     onDismiss: () -> Unit = {},
     drawer: @Composable (Boolean) -> Unit,
@@ -71,7 +72,7 @@ internal fun TilePanel(
 
     LaunchedEffect(request, visible) {
         ready = false
-        expanded.animateTo(if (visible) 1f else 0f, tween(325, easing = FastOutSlowInEasing))
+        expanded.animateTo(if (visible) 1f else 0f, tween(durationMillis, easing = FastOutSlowInEasing))
         if (visible) ready = true else closed()
     }
 
@@ -97,12 +98,12 @@ internal fun TilePanel(
                             translationY = (source.top - origin.y) * remaining
                             scaleX = 1f + (source.width / size.width - 1f) * remaining
                             scaleY = 1f + (source.height / size.height - 1f) * remaining
-                         } else {
-                             translationY = 32.dp.toPx() * remaining
-                             alpha = expanded.value
-                         }
-                         shape = RoundedCornerShape(request.cornerRadius * remaining)
-                         clip = true
+                        } else {
+                            translationY = size.height * 0.28f * remaining
+                            alpha = expanded.value
+                        }
+                        shape = RoundedCornerShape(request.cornerRadius * remaining)
+                        clip = true
                     }
                     .drawBehind { drawRect(lerp(request.background, background, expanded.value)) }
                     .pointerInput(Unit) { detectTapGestures {} }
@@ -111,7 +112,7 @@ internal fun TilePanel(
                 // Let the tile surface move first so text stays legible as the panel opens.
                 Box(
                     (if (folder == null) Modifier.fillMaxSize() else Modifier).graphicsLayer {
-                        alpha = ((expanded.value - 0.4f) / 0.6f).coerceIn(0f, 1f)
+                        alpha = if (request.origin().isEmpty) 1f else ((expanded.value - 0.4f) / 0.6f).coerceIn(0f, 1f)
                     },
                 ) {
                     drawer(ready)
@@ -126,6 +127,7 @@ internal fun NotePanel(
     request: TilePanelRequest,
     store: HomeStore,
     visible: Boolean,
+    durationMillis: Int,
     onClose: () -> Unit,
     onClosed: () -> Unit,
 ) {
@@ -157,7 +159,9 @@ internal fun NotePanel(
     }
     LaunchedEffect(visible, expanded) {
         val target = if (visible && expanded) 1f else 0f
-        if (progress.value != target) progress.animateTo(target, tween(325, easing = FastOutSlowInEasing))
+        if (progress.value != target) {
+            progress.animateTo(target, tween(durationMillis, easing = FastOutSlowInEasing))
+        }
         if (!visible) closed()
     }
     val title = stringResource(R.string.sticky_note)

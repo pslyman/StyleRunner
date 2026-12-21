@@ -94,7 +94,7 @@ private fun FontSizeOption(label: String, size: Int, preview: String, style: Tex
 
 @Composable
 internal fun HomeBackdrop(background: HomeBackground, images: AppearanceImages, modifier: Modifier) {
-    val id = background.image
+    val id = background.visibleImage
     val bitmap by produceState<Bitmap?>(null, images, id) {
         value = if (id == null) null else withContext(Dispatchers.IO) { images.load(id) }
     }
@@ -140,10 +140,20 @@ internal fun BackgroundEditor(store: HomeStore, onPickImage: () -> Unit, onClose
                     ) {
                         if (store.usesSystemWallpaper) store.useLocalBackground() else store.useSystemWallpaper()
                     }
-                    MenuAction(stringResource(R.string.choose_background_image), enabled = !store.importingImage && !applying, onClick = onPickImage)
+                    MenuAction(
+                        stringResource(R.string.choose_background_image), opensPage = true,
+                        enabled = !store.importingImage && !applying, onClick = onPickImage,
+                    )
                     ColorOption(
                         stringResource(R.string.solid_background_color), background.color, enabled = !store.importingImage && !applying,
                     ) { choosingColor = true }
+                    if (background.image != null && !background.useImage) {
+                        MenuAction(
+                            stringResource(R.string.use_saved_background_image),
+                            enabled = !store.importingImage && !applying,
+                            onClick = store::useSavedBackgroundImage,
+                        )
+                    }
                     MenuAction(
                         stringResource(R.string.apply_system_wallpaper),
                         description = stringResource(R.string.apply_system_wallpaper_description),

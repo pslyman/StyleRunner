@@ -3,6 +3,7 @@ package io.github.pslyman.stylerunner
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
 import android.app.WallpaperManager
+import android.app.WallpaperColors
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -58,8 +59,9 @@ class HomeActivity : ComponentActivity() {
     private lateinit var store: HomeStore
     private lateinit var widgets: HomeWidgets
     private lateinit var wallpaper: WallpaperManager
-    private val wallpaperChanges = WallpaperManager.OnColorsChangedListener { _, which ->
-        if (!configBusy && which and WallpaperManager.FLAG_SYSTEM != 0) store.refreshSystemWallpaper()
+    private var systemWallpaperAccent by mutableStateOf<Int?>(null)
+    private val wallpaperChanges = WallpaperManager.OnColorsChangedListener { colors, which ->
+        if (!configBusy && which and WallpaperManager.FLAG_SYSTEM != 0) refreshWallpaper(colors)
     }
     private var canSetHome by mutableStateOf(false)
     private var apps by mutableStateOf<List<AppEntry>?>(null)
@@ -130,6 +132,7 @@ class HomeActivity : ComponentActivity() {
                     apps = apps,
                     canSetHome = canSetHome,
                     wallpaperSupported = wallpaper.isWallpaperSupported,
+                    systemWallpaperAccent = systemWallpaperAccent,
                     homeRequests = homeRequests,
                     returnRequests = returnRequests,
                     returnMotion = returnMotion,
@@ -171,7 +174,12 @@ class HomeActivity : ComponentActivity() {
         wasStopped = false
         shortcutReturn.clear()
         updateHomeRole()
-        if (!configBusy) store.refreshSystemWallpaper()
+        if (!configBusy) refreshWallpaper()
+    }
+
+    private fun refreshWallpaper(colors: WallpaperColors? = wallpaper.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)) {
+        store.refreshSystemWallpaper()
+        systemWallpaperAccent = colors.aeroAccent()
     }
 
     override fun onStop() {
@@ -287,7 +295,7 @@ class HomeActivity : ComponentActivity() {
             } finally {
                 if (!restartForImport) {
                     configBusy = false
-                    store.refreshSystemWallpaper()
+                    refreshWallpaper()
                 }
             }
         }
@@ -319,13 +327,19 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    private fun openApp(component: ComponentName, label: String, sourceBounds: Rect?, origin: ShortcutOrigin?): Boolean {
-        val launch = if (origin == null) TileLaunch.SYSTEM else store.motionSettings.launch
+    private fun openApp(
+        component: ComponentName, label: String, sourceBounds: Rect?, origin: ShortcutOrigin?, launch: TileLaunch,
+    ): Boolean {
         return try {
             if (launch != TileLaunch.TILE_FEEDBACK || !startWithoutTransition(component, sourceBounds)) {
                 val options = if (launch == TileLaunch.TILE_FEEDBACK) noAnimationOptions().toBundle()
                 else launch.options(window.decorView, sourceBounds)
-                launcherApps.startMainActivity(component, user, sourceBounds, options)
+                try {
+                    launcherApps.startMainActivity(component, user, sourceBounds, options)
+                } catch (error: SecurityException) {
+                    if (launch != TileLaunch.TILE_FADE) throw error
+                    launcherApps.startMainActivity(component, user, sourceBounds, null)
+                }
             }
             shortcutReturn.remember(component, origin)
             true

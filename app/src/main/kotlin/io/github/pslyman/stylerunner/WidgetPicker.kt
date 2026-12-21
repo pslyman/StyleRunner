@@ -84,7 +84,8 @@ internal fun WidgetPicker(
                     if (builtIns.isNotEmpty()) item(key = "built-in") { WidgetGroupHeading(builtInName) }
                     items(builtIns, key = { it.first }) { (label, action) ->
                         WidgetCard(label, stringResource(R.string.built_in_widget), action) {
-                            BuiltInPreview(colors, if (label == note) stringResource(R.string.note_placeholder) else label, label == note)
+                            val isNote = label == note
+                            BuiltInPreview(colors, if (isNote) stringResource(R.string.note_placeholder) else label, note = isNote)
                         }
                     }
                     for ((packageName, members) in groups) {
@@ -131,13 +132,13 @@ private fun WidgetCard(
     preview: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall)
         Box(
-            Modifier.fillMaxWidth().height(104.dp).clipToBounds()
+            Modifier.padding(top = 5.dp).fillMaxWidth().height(104.dp).clipToBounds()
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) { preview() }
-        Text(label, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyLarge)
-        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall)
     }
 }
 

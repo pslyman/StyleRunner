@@ -37,7 +37,9 @@ import java.util.Locale
 internal enum class ColorTarget { TILE, TEXT }
 
 @Composable
-internal fun AppearanceEditor(colors: HomeColors, onClose: () -> Unit, onSave: (HomeColors) -> Unit) {
+internal fun AppearanceEditor(
+    colors: HomeColors, aeroEnabled: Boolean, onAero: () -> Unit, onClose: () -> Unit, onSave: (HomeColors) -> Unit,
+) {
     var target by rememberSaveable { mutableStateOf<ColorTarget?>(null) }
     var showGradient by rememberSaveable { mutableStateOf(false) }
     if (showGradient) {
@@ -68,12 +70,19 @@ internal fun AppearanceEditor(colors: HomeColors, onClose: () -> Unit, onSave: (
             onDismissRequest = onClose,
             title = { Text(stringResource(R.string.appearance)) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     ColorOption(stringResource(R.string.base_tile_color), colors.tile) { target = ColorTarget.TILE }
                     ColorOption(stringResource(R.string.base_text_color), colors.text) { target = ColorTarget.TEXT }
-                    TextButton(onClick = { showGradient = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.tile_gradient))
-                    }
+                    MenuAction(
+                        stringResource(R.string.tile_gradient),
+                        stringResource(if (colors.gradient.enabled) R.string.setting_on else R.string.setting_off),
+                        opensPage = true,
+                    ) { showGradient = true }
+                    MenuAction(
+                        stringResource(R.string.aero_appearance),
+                        stringResource(if (aeroEnabled) R.string.setting_on else R.string.setting_off),
+                        opensPage = true, onClick = onAero,
+                    )
                 }
             },
             confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
@@ -89,7 +98,11 @@ internal fun ColorOption(label: String, color: Int, enabled: Boolean = true, onC
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Swatch(color, Modifier.size(24.dp))
-        Text(label)
+        Text(
+            label, Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
+        )
+        MenuChevron(enabled)
     }
 }
 

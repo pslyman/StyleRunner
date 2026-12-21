@@ -85,10 +85,10 @@ internal fun GestureEditor(
                                 ?: apps?.find { it.component == target }?.label
                                 ?: target.packageName
                         }
-                        MenuAction(stringResource(item.label), value = value) { selected = item }
+                        MenuAction(stringResource(item.label), description = value, opensPage = true) { selected = item }
                     }
                     Text(stringResource(R.string.gesture_service_description), style = MaterialTheme.typography.bodySmall)
-                    MenuAction(stringResource(R.string.accessibility_settings), onClick = onAccessibilitySettings)
+                    MenuAction(stringResource(R.string.accessibility_settings), opensPage = true, onClick = onAccessibilitySettings)
                 }
             },
             confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
