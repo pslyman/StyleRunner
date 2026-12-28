@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -308,6 +310,8 @@ private fun FolderOptions(
     var tile by remember(initial) { mutableStateOf(initial) }
     val folder = tile.content as TileContent.Folder
     var chooseApps by remember { mutableStateOf(false) }
+    var chooseIcon by remember { mutableStateOf(false) }
+    var choosePreview by remember { mutableStateOf(false) }
     val defaultName = stringResource(R.string.folder)
     if (chooseApps) {
         AppPicker(
@@ -318,7 +322,25 @@ private fun FolderOptions(
             tile = tile.copy(content = folder.copy(apps = chosen.map { FolderApp(it.component, it.label) } + unavailable))
             chooseApps = false
         }
+    } else if (choosePreview) {
+        AlertDialog(
+            onDismissRequest = { choosePreview = false },
+            title = { Text(stringResource(R.string.folder_preview)) },
+            text = {
+                Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
+                    for (option in FolderPreview.entries) {
+                        RadioOption(stringResource(option.label), option == folder.preview) {
+                            tile = tile.copy(content = folder.copy(preview = option))
+                            choosePreview = false
+                        }
+                    }
+                }
+            },
+            confirmButton = { CancelButton { choosePreview = false } },
+        )
     } else {
+        val canChooseIcon = folder.preview == FolderPreview.ICON_OR_LABEL
+        val icon = if (canChooseIcon) rememberPackedIcon(folder.packedIcon) else null
         AlertDialog(
             onDismissRequest = onClose,
             title = { Text(defaultName) },
@@ -328,6 +350,25 @@ private fun FolderOptions(
                         tile = tile.copy(content = folder.copy(name = it))
                     }
                     TileSizeOptions(page, tile) { tile = it }
+                    MenuAction(
+                        stringResource(R.string.folder_preview), stringResource(folder.preview.label), opensPage = true,
+                    ) { choosePreview = true }
+                    if (canChooseIcon) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (icon != null) AppIcon(icon, folder.name, Modifier.size(36.dp))
+                            TextButton(onClick = { chooseIcon = true }) {
+                                Text(stringResource(R.string.choose_app_icon))
+                            }
+                        }
+                        if (folder.packedIcon != null) {
+                            TextButton(onClick = { tile = tile.copy(content = folder.copy(packedIcon = null)) }) {
+                                Text(stringResource(R.string.restore_app_icon))
+                            }
+                        }
+                    }
                     AeroTileOption(tile) { tile = it }
                     MenuAction(stringResource(R.string.choose_folder_apps), opensPage = true) { chooseApps = true }
                     for (member in folder.apps) {
@@ -347,6 +388,10 @@ private fun FolderOptions(
             },
             dismissButton = { EditorActions(onClose, onRemove) },
         )
+        if (chooseIcon) IconOverridePicker(LocalAppearanceStore.current.iconPacks, onClose = { chooseIcon = false }) {
+            tile = tile.copy(content = folder.copy(packedIcon = it.encode()))
+            chooseIcon = false
+        }
     }
 }
 
@@ -385,6 +430,9 @@ private fun TileColorPicker(
         fallback = if (isTile) base.tile else base.text,
         resetLabel = stringResource(R.string.inherit_color),
         allowTransparent = isTile,
+        textSurface = if (isTile) null else base.textContrastSurface(
+            if (tile.backgroundColor == 0) LocalAppearanceStore.current.background.color else tile.backgroundColor,
+        ),
         onClose = onClose,
         onSave = { onSave(if (isTile) tile.copy(backgroundColor = it) else tile.copy(textColor = it)) },
     )

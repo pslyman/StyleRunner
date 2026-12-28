@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -31,6 +32,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun rememberPackedIcon(encodedIcon: String?): Drawable? {
+    val icon = encodedIcon?.let(PackedIcon::decode) ?: return null
+    val packs = LocalAppearanceStore.current.iconPacks
+    val resources = LocalResources.current
+    val drawable by produceState<Drawable?>(null, packs, icon, resources) {
+        value = withContext(Dispatchers.IO) { packs.getIcon(icon) }
+    }
+    return drawable
+}
 
 @Composable
 internal fun IconOverridePicker(packs: IconPacks, onClose: () -> Unit, onSelect: (PackedIcon) -> Unit) {

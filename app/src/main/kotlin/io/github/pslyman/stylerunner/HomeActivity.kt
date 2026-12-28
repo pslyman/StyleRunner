@@ -1,15 +1,21 @@
 package io.github.pslyman.stylerunner
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.app.WallpaperManager
 import android.app.WallpaperColors
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
+import android.content.pm.ShortcutInfo
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
@@ -17,10 +23,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import android.window.SplashScreen
 import androidx.activity.ComponentActivity
@@ -30,11 +38,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toDrawable
+import androidx.core.os.BundleCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -49,17 +60,20 @@ class HomeActivity : ComponentActivity() {
     private val appLoader = Executors.newSingleThreadExecutor()
     private val user = Process.myUserHandle()
     private val shortcutReturn = ShortcutReturn(user)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingLoad: Future<*>? = null
     private var loadVersion = 0
     private var started = false
     private var wasStopped = false
+    // A fast app return can animate without changing how a HOME intent navigates.
+    private var wasAway = false
 
     private lateinit var launcherApps: LauncherApps
     private lateinit var roles: RoleManager
     private lateinit var store: HomeStore
     private lateinit var widgets: HomeWidgets
     private lateinit var wallpaper: WallpaperManager
-    private var systemWallpaperAccent by mutableStateOf<Int?>(null)
+    private var systemWallpaperColors by mutableStateOf<WallpaperColors?>(null)
     private val wallpaperChanges = WallpaperManager.OnColorsChangedListener { colors, which ->
         if (!configBusy && which and WallpaperManager.FLAG_SYSTEM != 0) refreshWallpaper(colors)
     }
@@ -67,7 +81,30 @@ class HomeActivity : ComponentActivity() {
     private var apps by mutableStateOf<List<AppEntry>?>(null)
     private var homeRequests by mutableIntStateOf(0)
     private var returnRequests by mutableIntStateOf(0)
+    private var unlockRequests by mutableIntStateOf(0)
     private val returnMotion = HomeReturnMotion()
+    private val unlockBackdropProgress = mutableFloatStateOf(1f)
+    private val unlockBackdropAnimator by lazy {
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { unlockBackdropProgress.floatValue = it.animatedFraction }
+        }
+    }
+    private lateinit var keyguard: KeyguardManager
+    private lateinit var power: PowerManager
+    private var awaitingUnlock = false
+    private var scrollResetAfterUnlock = false
+    private val expireUnlock = Runnable(::clearUnlock)
+    private val screenEvents = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> noteScreenLock()
+                Intent.ACTION_SCREEN_ON -> if (screenUnlocked()) finishUnlock()
+                Intent.ACTION_USER_PRESENT -> finishUnlock()
+            }
+        }
+    }
     private var configBusy by mutableStateOf(false)
     private var restartForImport = false
     private val configExport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -105,6 +142,18 @@ class HomeActivity : ComponentActivity() {
         )
         launcherApps = getSystemService(LauncherApps::class.java)
         roles = getSystemService(RoleManager::class.java)
+        keyguard = getSystemService(KeyguardManager::class.java)
+        power = getSystemService(PowerManager::class.java)
+        noteScreenLock()
+        ContextCompat.registerReceiver(
+            this, screenEvents, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            // These protected system broadcasts can also arrive from System UI.
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         store = HomeStore(this)
         wallpaper = WallpaperManager.getInstance(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
@@ -115,7 +164,7 @@ class HomeActivity : ComponentActivity() {
             widgets.restoreAvailableWidgets()
             homeRequests++
         }
-        if (intent.hasExtra(HOME_GESTURE_CONTRACT)) returnMotion.prepare()
+        if (!awaitingUnlock && homeGestureFromOtherApp(intent)) returnMotion.prepare()
         setContent {
             val packName = store.iconPackPackage
             // Refresh resource mappings when the launcher list is reloaded after package changes.
@@ -125,6 +174,7 @@ class HomeActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalAppearanceStore provides store,
                 LocalIconPack provides pack?.takeIf { it.packageName == packName },
+                LocalSystemWallpaperColors provides systemWallpaperColors,
             ) {
                 HomeWorkspace(
                     store = store,
@@ -132,11 +182,13 @@ class HomeActivity : ComponentActivity() {
                     apps = apps,
                     canSetHome = canSetHome,
                     wallpaperSupported = wallpaper.isWallpaperSupported,
-                    systemWallpaperAccent = systemWallpaperAccent,
                     homeRequests = homeRequests,
                     returnRequests = returnRequests,
+                    unlockRequests = unlockRequests,
                     returnMotion = returnMotion,
+                    unlockBackdropProgress = unlockBackdropProgress,
                     onSetHome = { requestHome.launch(roles.createRequestRoleIntent(RoleManager.ROLE_HOME)) },
+                    canLockScreen = GestureActionsService::canLockScreen,
                     onSystemGesture = ::performSystemGesture,
                     onAccessibilitySettings = ::openAccessibilitySettings,
                     onPickBackground = ::chooseImage,
@@ -144,6 +196,9 @@ class HomeActivity : ComponentActivity() {
                     onConfigExport = { openConfigPicker(importing = false) },
                     onConfigImport = { openConfigPicker(importing = true) },
                     onOpenApp = ::openApp,
+                    onAppInfo = ::openAppInfo,
+                    appShortcuts = ::appShortcuts,
+                    onOpenNativeShortcut = ::openNativeShortcut,
                 )
             }
         }
@@ -153,11 +208,21 @@ class HomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
             shortcutReturn.onHome(intent, store.motionSettings.returnToTile && roles.isRoleHeld(RoleManager.ROLE_HOME))
-            if (wasStopped || intent.hasExtra(HOME_GESTURE_CONTRACT)) {
-                returnMotion.prepare()
+            if (wasStopped || homeGestureFromOtherApp(intent)) {
+                if (awaitingUnlock) handleUnlock() else returnMotion.prepare()
                 returnRequests++
             } else homeRequests++
         }
+    }
+
+    private fun homeGestureFromOtherApp(intent: Intent): Boolean = try {
+        val request = intent.getBundleExtra(HOME_GESTURE_CONTRACT)
+        val component = request?.let {
+            BundleCompat.getParcelable(it, Intent.EXTRA_COMPONENT_NAME, ComponentName::class.java)
+        }
+        component != null && component.packageName != packageName
+    } catch (_: RuntimeException) {
+        false
     }
 
     override fun onStart() {
@@ -165,26 +230,90 @@ class HomeActivity : ComponentActivity() {
         started = true
         launcherApps.registerCallback(appChanges)
         widgets.start()
-        wallpaper.addOnColorsChangedListener(wallpaperChanges, Handler(Looper.getMainLooper()))
+        wallpaper.addOnColorsChangedListener(wallpaperChanges, mainHandler)
         loadApps()
     }
 
     override fun onResume() {
         super.onResume()
+        val unlocked = screenUnlocked()
+        if (wasAway && unlocked && !awaitingUnlock && returnMotion.progress == 1f) returnMotion.prepare()
         wasStopped = false
+        wasAway = false
         shortcutReturn.clear()
         updateHomeRole()
         if (!configBusy) refreshWallpaper()
+        if (unlocked) handleUnlock() else noteScreenLock()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        // Android can give another activity the foreground without stopping Home. A dialog
+        // owned by Home takes window focus but leaves this activity top-resumed.
+        if (!isTopResumedActivity) wasAway = true
+    }
+
+    override fun onPause() {
+        returnMotion.finish()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) handleUnlock() else noteScreenLock()
+    }
+
+    private fun screenUnlocked() = power.isInteractive && !keyguard.isKeyguardLocked
+
+    private fun noteScreenLock() {
+        // Android can defer SCREEN_OFF while Home is stopped. Focus and resume also see the lock state.
+        if (screenUnlocked()) return
+        mainHandler.removeCallbacks(expireUnlock)
+        awaitingUnlock = true
+        scrollResetAfterUnlock = true
+        returnMotion.finish()
+        unlockBackdropAnimator.cancel()
+        unlockBackdropProgress.floatValue = if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f
+    }
+
+    private fun finishUnlock() {
+        handleUnlock()
+        // The unlock broadcast can precede window focus; allow that handoff, not a later return.
+        if (awaitingUnlock) {
+            mainHandler.removeCallbacks(expireUnlock)
+            mainHandler.postDelayed(expireUnlock, 1000)
+        }
+    }
+
+    private fun handleUnlock() {
+        if (!screenUnlocked()) return
+        // An unlock into another app still resets Home's scroll positions for the next visit.
+        if (scrollResetAfterUnlock) {
+            scrollResetAfterUnlock = false
+            unlockRequests++
+        }
+        if (awaitingUnlock && hasWindowFocus()) {
+            clearUnlock()
+            if (ValueAnimator.areAnimatorsEnabled()) unlockBackdropAnimator.start()
+        }
+    }
+
+    private fun clearUnlock() {
+        awaitingUnlock = false
+        mainHandler.removeCallbacks(expireUnlock)
+        unlockBackdropAnimator.cancel()
+        unlockBackdropProgress.floatValue = 1f
     }
 
     private fun refreshWallpaper(colors: WallpaperColors? = wallpaper.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)) {
         store.refreshSystemWallpaper()
-        systemWallpaperAccent = colors.aeroAccent()
+        systemWallpaperColors = colors
     }
 
     override fun onStop() {
         started = false
         wasStopped = true
+        wasAway = true
         launcherApps.unregisterCallback(appChanges)
         pendingLoad?.cancel(false)
         widgets.stop()
@@ -193,6 +322,8 @@ class HomeActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenEvents)
+        clearUnlock()
         appLoader.shutdownNow()
         super.onDestroy()
     }
@@ -215,7 +346,7 @@ class HomeActivity : ComponentActivity() {
             !roles.isRoleHeld(RoleManager.ROLE_HOME)
     }
 
-    private fun performSystemGesture(action: GestureAction) {
+    private fun performSystemGesture(action: GestureAction): Boolean {
         val completed = when (action) {
             GestureAction.NOTIFICATIONS -> expandShade(quickSettings = false) ||
                 GestureActionsService.perform(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
@@ -223,7 +354,7 @@ class HomeActivity : ComponentActivity() {
                 GestureActionsService.perform(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             GestureAction.LOCK -> GestureActionsService.perform(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             GestureAction.OVERVIEW -> GestureActionsService.perform(AccessibilityService.GLOBAL_ACTION_RECENTS)
-            else -> return
+            else -> return false
         }
         if (!completed) {
             val message = when (action) {
@@ -233,6 +364,7 @@ class HomeActivity : ComponentActivity() {
             }
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
+        return completed
     }
 
     private fun openAccessibilitySettings() {
@@ -350,6 +482,43 @@ class HomeActivity : ComponentActivity() {
             showUnavailableApp(label)
             false
         }
+    }
+
+    private fun openAppInfo(component: ComponentName, label: String): Boolean = try {
+        launcherApps.startAppDetailsActivity(component, user, null, null)
+        true
+    } catch (_: ActivityNotFoundException) {
+        showUnavailableApp(label)
+        false
+    } catch (_: SecurityException) {
+        showUnavailableApp(label)
+        false
+    }
+
+    private fun appShortcuts(component: ComponentName): List<ShortcutInfo> {
+        if (!launcherApps.hasShortcutHostPermission()) return emptyList()
+        return try {
+            val query = LauncherApps.ShortcutQuery()
+                .setPackage(component.packageName)
+                .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC)
+            launcherApps.getShortcuts(query, user).orEmpty().filter { it.isEnabled }.sortedBy { it.rank }
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: IllegalStateException) {
+            emptyList()
+        }
+    }
+
+    private fun openNativeShortcut(shortcut: ShortcutInfo): Boolean = try {
+        launcherApps.startShortcut(shortcut, null, null)
+        shortcutReturn.clear()
+        true
+    } catch (_: ActivityNotFoundException) {
+        showUnavailableApp(shortcut.shortLabel?.toString().orEmpty())
+        false
+    } catch (_: SecurityException) {
+        showUnavailableApp(shortcut.shortLabel?.toString().orEmpty())
+        false
     }
 
     private fun startWithoutTransition(component: ComponentName, bounds: Rect?): Boolean {

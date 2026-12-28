@@ -12,9 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,11 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import java.util.Locale
 
 internal enum class ColorTarget { TILE, TEXT }
 
@@ -54,6 +48,7 @@ internal fun AppearanceEditor(
             current = if (isTile) colors.tile else colors.text,
             fallback = if (isTile) DEFAULT_TILE_COLOR else DEFAULT_TEXT_COLOR,
             resetLabel = stringResource(R.string.default_color),
+            textSurface = if (isTile) null else colors.textContrastSurface(),
             onClose = { target = null },
             onSave = { color ->
                 val updated = if (isTile) {
@@ -107,79 +102,6 @@ internal fun ColorOption(label: String, color: Int, enabled: Boolean = true, onC
 }
 
 @Composable
-internal fun ColorPicker(
-    title: String,
-    current: Int?,
-    fallback: Int,
-    resetLabel: String,
-    allowTransparent: Boolean = false,
-    presets: List<Int> = colorPresets,
-    onClose: () -> Unit,
-    onSave: (Int?) -> Unit,
-) {
-    val transparent = allowTransparent && current == android.graphics.Color.TRANSPARENT
-    var input by rememberSaveable(current, fallback) {
-        mutableStateOf(if (transparent) "" else (current ?: fallback).hexColor())
-    }
-    val color = input.trim().removePrefix("#")
-        .takeIf { it.length == 6 && it.all { digit -> digit.digitToIntOrNull(16) != null } }?.toIntOrNull(16)
-        ?.or(0xFF000000.toInt())
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(title) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    for (preset in presets) {
-                        Box(
-                            Modifier.size(48.dp).semantics { contentDescription = preset.hexColor() }
-                                .clickable(role = Role.Button) { input = preset.hexColor() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Swatch(preset, Modifier.size(30.dp))
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.hex_color)) },
-                    placeholder = if (transparent) {
-                        { Text(stringResource(R.string.transparent_color)) }
-                    } else null,
-                    leadingIcon = { Swatch(color ?: current ?: fallback, Modifier.size(22.dp)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                    isError = color == null && input.isNotBlank(),
-                )
-                if (allowTransparent) {
-                    TextButton(onClick = { onSave(android.graphics.Color.TRANSPARENT) }) {
-                        Text(stringResource(R.string.transparent_color))
-                    }
-                }
-                TextButton(onClick = { onSave(null) }) { Text(resetLabel) }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = color != null, onClick = { onSave(color) }) {
-                Text(stringResource(R.string.save_tile))
-            }
-        },
-        dismissButton = { CancelButton(onClose) },
-    )
-}
-
-@Composable
-private fun Swatch(color: Int, modifier: Modifier) {
+internal fun Swatch(color: Int, modifier: Modifier) {
     Box(modifier.background(Color(color)).border(1.dp, MaterialTheme.colorScheme.outline, RectangleShape))
 }
-
-private val colorPresets = listOf(
-    DEFAULT_TILE_COLOR, 0xFF2262B3.toInt(), 0xFFB63156.toInt(), 0xFFF1B85B.toInt(), DEFAULT_TEXT_COLOR,
-)
-
-private fun Int.hexColor() = "#%06X".format(Locale.ROOT, this and 0xFFFFFF)

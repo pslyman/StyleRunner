@@ -16,13 +16,20 @@ import android.os.Bundle
 import android.os.Process
 import android.util.SizeF
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.Toast
+import androidx.core.os.BundleCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import org.json.JSONObject
 import java.text.Collator
+import kotlin.math.abs
 
 internal const val CONFIGURE_WIDGET = 2
 
@@ -32,9 +39,19 @@ internal class HomeWidgets(
     private val requestBind: (Intent) -> Unit,
 ) {
     private val manager = AppWidgetManager.getInstance(activity)
+    private val widgetInflater = Dispatchers.Default.limitedParallelism(2).asExecutor()
+    private val widgetViews = mutableMapOf<Int, HostedWidgetView>()
+    var exclusiveTouchDownTime: Long? = null
+        private set
     private val host = object : AppWidgetHost(activity, 1024) {
         override fun onCreateView(context: Context, appWidgetId: Int, info: AppWidgetProviderInfo) =
-            HostedWidgetView(context)
+            HostedWidgetView(context).apply {
+                setExecutor(widgetInflater)
+                onInterceptRequest = { downTime, disallow ->
+                    if (disallow) exclusiveTouchDownTime = downTime
+                    else if (exclusiveTouchDownTime == downTime) exclusiveTouchDownTime = null
+                }
+            }
     }
     private var pending: PendingWidget? = null
 
@@ -196,12 +213,23 @@ internal class HomeWidgets(
     }
 
     fun remove(id: Int) {
-        if (id > 0) host.deleteAppWidgetId(id)
+        if (id > 0) {
+            widgetViews.remove(id)
+            host.deleteAppWidgetId(id)
+        }
     }
 
-    fun createView(context: Context, id: Int): AppWidgetHostView? {
-        val info = manager.getAppWidgetInfo(id) ?: return null
-        return host.createView(context, id, info)
+    fun viewFor(context: Context, id: Int): HostedWidgetView? {
+        val info = manager.getAppWidgetInfo(id)
+        if (info == null) {
+            widgetViews.remove(id)
+            return null
+        }
+        // Android's host already retains its view for this ID. Reattach it after lazy
+        // row eviction so the widget keeps its rendered contents, actions, and updates.
+        return widgetViews[id] ?: (host.createView(context, id, info) as? HostedWidgetView)?.also {
+            widgetViews[id] = it
+        }
     }
 
     fun provider(id: Int): ComponentName? = if (id > 0) manager.getAppWidgetInfo(id)?.provider else null
@@ -259,6 +287,13 @@ internal data class WidgetPreview(
 
 internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
     private var reportedSize: SizeF? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var press: MotionEvent? = null
+    private var touchDownTime: Long? = null
+    private var handledLongPress = false
+    private val checkLongPress = Runnable { openActions() }
+    var onInterceptRequest: ((Long, Boolean) -> Unit)? = null
+    var onActions: (() -> Unit)? = null
     var zeroPadding = false
         set(value) {
             if (field == value) return
@@ -271,12 +306,91 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
         applyWidgetPadding()
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                finishTouch()
+                touchDownTime = event.eventTime
+                handledLongPress = false
+                if (onActions != null) {
+                    press = MotionEvent.obtain(event)
+                    postDelayed(checkLongPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+            }
+            MotionEvent.ACTION_MOVE -> press?.let { down ->
+                if (abs(event.x - down.x) > touchSlop || abs(event.y - down.y) > touchSlop) cancelPress()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> cancelPress()
+        }
+        val handled = handledLongPress || super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) finishTouch()
+        // Keep receiving the gesture even on empty parts of a widget with no native tap action.
+        return handled || onActions != null
+    }
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        touchDownTime?.let { onInterceptRequest?.invoke(it, disallowIntercept) }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
+    private fun openActions() {
+        val down = press ?: return
+        val action = onActions
+        if (action != null && isAttachedToWindow) {
+            // The RemoteViews child got the original down. Cancel its click before the menu opens.
+            handledLongPress = true
+            down.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(down)
+            finishTouch()
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            action()
+        } else cancelPress()
+    }
+
+    private fun cancelPress() {
+        removeCallbacks(checkLongPress)
+        press?.recycle()
+        press = null
+    }
+
+    private fun finishTouch() {
+        cancelPress()
+        touchDownTime?.let { onInterceptRequest?.invoke(it, false) }
+        touchDownTime = null
+    }
+
+    override fun onDetachedFromWindow() {
+        finishTouch()
+        super.onDetachedFromWindow()
+    }
+
+    fun clearTileTouch() {
+        onActions = null
+        finishTouch()
+    }
+
     override fun prepareView(view: View) {
         super.prepareView(view)
         // RemoteViews can give their root a fixed or wrap-content size. The host owns the tile bounds.
         view.layoutParams.width = MATCH_PARENT
         view.layoutParams.height = MATCH_PARENT
         (view.layoutParams as? FrameLayout.LayoutParams)?.gravity = Gravity.CENTER
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val content = getChildAt(0)
+        if (content != null && content.visibility != GONE &&
+            (content.isLayoutRequested || content.measuredWidth == 0 || content.measuredHeight == 0)
+        ) {
+            // Async RemoteViews can arrive between a prefetched tile's measure and layout.
+            // Measure the new child before layout so it has both drawing and touch bounds.
+            measureChildWithMargins(
+                content,
+                MeasureSpec.makeMeasureSpec(right - left, MeasureSpec.EXACTLY), 0,
+                MeasureSpec.makeMeasureSpec(bottom - top, MeasureSpec.EXACTLY), 0,
+            )
+        }
+        super.onLayout(changed, left, top, right, bottom)
     }
 
     private fun applyWidgetPadding() {
@@ -296,6 +410,7 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
     }
 
     private fun reportSize() {
+        if (appWidgetInfo == null) return
         val density = resources.displayMetrics.density
         val contentWidth = width - paddingLeft - paddingRight
         val contentHeight = height - paddingTop - paddingBottom
@@ -303,14 +418,28 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
         val size = SizeF(contentWidth / density, contentHeight / density)
         if (size == reportedSize) return
         reportedSize = size
+        val widthDp = size.width.toInt()
+        val heightDp = size.height.toInt()
+        val sizes = if (Build.VERSION.SDK_INT >= 31) arrayListOf(size) else null
+        val existing = AppWidgetManager.getInstance(context).getAppWidgetOptions(appWidgetId)
+        val existingSizes = if (Build.VERSION.SDK_INT >= 31) {
+            BundleCompat.getParcelableArrayList(existing, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
+        } else null
+        // Recreating Home can create a new host without resizing the widget. Avoid asking the
+        // provider to rebuild its RemoteViews when Android already has the same dimensions.
+        if (existing.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, -1) == widthDp &&
+            existing.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, -1) == widthDp &&
+            existing.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, -1) == heightDp &&
+            existing.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, -1) == heightDp &&
+            existingSizes == sizes
+        ) return
+
         updateAppWidgetOptions(Bundle().apply {
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, size.width.toInt())
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, size.width.toInt())
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, size.height.toInt())
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, size.height.toInt())
-            if (Build.VERSION.SDK_INT >= 31) {
-                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(size))
-            }
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, widthDp)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, widthDp)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, heightDp)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, heightDp)
+            if (Build.VERSION.SDK_INT >= 31) putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes)
         })
     }
 }

@@ -254,6 +254,84 @@ class HomePageTest {
     }
 
     @Test
+    fun swapsPreserveDifferentFootprintsAndTileIdentityBetweenScreens() {
+        val note = Tile(Cell(0, 0), TileContent.StickyNote("keep"), columns = 2, backgroundColor = 0)
+        val widget = widget(23, column = 1, row = 1, columns = 1, rows = 2)
+        val start = HomePage(START_PAGE_ID, 1, tiles = listOf(note), rowCount = 3)
+        val other = HomePage("other", 2, tiles = listOf(widget), rowCount = 3)
+        val drop = TileDrop(start.id, note, other.id, widget.cell, swap = widget)
+
+        val (updatedStart, updatedOther) = requireNotNull(drop.place(start, other))
+
+        assertEquals(listOf(widget.copy(cell = note.cell)), updatedStart.tiles)
+        assertEquals(listOf(note.copy(cell = widget.cell)), updatedOther.tiles)
+        assertNull(drop.place(start.copy(rowCount = 1), other))
+        assertNull(drop.place(start, other.copy(columns = 2)))
+        assertNull(drop.place(start, other.copy(tiles = emptyList())))
+    }
+
+    @Test
+    fun sameScreenSwapChecksItsNewFootprintsAgainstEachOtherAndAgainstNeighbors() {
+        val wide = widget(1, column = 0, row = 1, columns = 2, rows = 1)
+        val tall = widget(2, column = 1, row = 0, columns = 1, rows = 3)
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(wide, tall), rowCount = 4)
+        val adjoiningWide = wide.copy(cell = Cell(0, 0))
+        val adjoiningTall = tall.copy(cell = Cell(0, 1))
+        val adjoiningPage = page.copy(tiles = listOf(adjoiningWide, adjoiningTall))
+        val overlapping = TileDrop(page.id, adjoiningWide, page.id, adjoiningTall.cell, swap = adjoiningTall)
+        assertNull(overlapping.place(adjoiningPage, adjoiningPage))
+
+        val separatedTall = tall.copy(cell = Cell(2, 0))
+        val separatedPage = page.copy(tiles = listOf(wide, separatedTall))
+        val fitting = TileDrop(page.id, wide, page.id, separatedTall.cell, swap = separatedTall)
+        val (updated, destination) = requireNotNull(fitting.place(separatedPage, separatedPage))
+        assertEquals(setOf(wide.copy(cell = separatedTall.cell), separatedTall.copy(cell = wide.cell)), updated.tiles.toSet())
+        assertEquals(updated, destination)
+
+        val occupied = separatedPage.copy(tiles = separatedPage.tiles + Tile(Cell(0, 2), TileContent.AllApps))
+        assertNull(fitting.place(occupied, occupied))
+    }
+
+    @Test
+    fun aShortTileAtTheTopOrBottomShiftsATallWidgetByOnlyOneRow() {
+        val large = widget(23, column = 0, row = 0, columns = 4, rows = 4)
+        val strip = Tile(Cell(0, 4), TileContent.StickyNote("keep"), columns = 4, backgroundColor = 0)
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(large, strip), rowCount = 5)
+        val top = TileDrop(page.id, strip, page.id, Cell(0, 0), swap = large).placements().single()
+        val (updated, _) = requireNotNull(top.place(page, page))
+        assertEquals(setOf(strip.copy(cell = Cell(0, 0)), large.copy(cell = Cell(0, 1))), updated.tiles.toSet())
+
+        val movedLarge = updated.tiles.single { it.content == large.content }
+        val movedStrip = updated.tiles.single { it.content == strip.content }
+        val bottom = TileDrop(page.id, movedStrip, page.id, Cell(0, 4), swap = movedLarge).placements().single()
+        assertEquals(page.tiles.toSet(), bottom.place(updated, updated)?.first?.tiles?.toSet())
+    }
+
+    @Test
+    fun atACornerTheLargerTileFavorsSlidingIntoTheFreedSpace() {
+        val large = widget(23, column = 1, row = 1, columns = 3, rows = 3)
+        val small = Tile(Cell(4, 1), TileContent.AllApps)
+        val page = HomePage(START_PAGE_ID, 1, columns = 5, tiles = listOf(large, small), rowCount = 5)
+        val options = TileDrop(page.id, small, page.id, Cell(1, 1), swap = large).placements()
+        val drop = options.first()
+        assertEquals(Cell(2, 1), drop.swapCell)
+        val (updated, _) = requireNotNull(drop.place(page, page))
+        assertEquals(setOf(small.copy(cell = Cell(1, 1)), large.copy(cell = Cell(2, 1))), updated.tiles.toSet())
+    }
+
+    @Test
+    fun slideCannotPushAnUnrelatedTileOrSubstituteADifferentDropEdge() {
+        val large = widget(23, column = 0, row = 1, columns = 4, rows = 4)
+        val obstacle = Tile(Cell(0, 5), TileContent.AllApps)
+        val small = Tile(Cell(0, 6), TileContent.StickyNote("keep"), columns = 4)
+        val page = HomePage(START_PAGE_ID, 1, tiles = listOf(large, obstacle, small), rowCount = 7)
+        val aimedAtTop = TileDrop(page.id, small, page.id, Cell(0, 1), swap = large).placements().single()
+        val aimedAtBottom = TileDrop(page.id, small, page.id, Cell(0, 4), swap = large).placements().single()
+        assertNull(aimedAtTop.place(page, page))
+        assertNotNull(aimedAtBottom.place(page, page))
+    }
+
+    @Test
     fun bulkPlacementHonorsTheFirstRegionAndFillsRemainingSlotsInRowOrder() {
         val existing = Tile(Cell(0, 0), TileContent.AllApps)
         val first = Tile(Cell(1, 0), TileContent.StickyNote("first"), rows = 2)

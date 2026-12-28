@@ -5,12 +5,16 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -44,18 +48,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +67,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -89,9 +94,13 @@ internal fun HomeGrid(
     widgets: HomeWidgets,
     drawerOrigins: DrawerTileOrigins,
     editing: Boolean,
+    tileDrag: HomeTileDrag,
     bendTiles: Boolean,
+    animateFolderPreviews: Boolean,
+    pageOffset: () -> Float,
     expandOnLaunch: Boolean,
     returnMotion: HomeReturnMotion,
+    lockProgress: State<Float>?,
     onEmptyLongPress: () -> Unit,
     onEmptyDoubleTap: (() -> Unit)?,
     onEditHome: () -> Unit,
@@ -99,9 +108,9 @@ internal fun HomeGrid(
     onAdd: (Cell) -> Unit,
     onAddRegion: (GridRegion) -> Unit,
     onRowsMeasured: (Int) -> Unit,
-    onMove: (Cell, Cell) -> Unit,
     onEdit: (Tile) -> Unit,
     onOpenApp: (ShortcutVisual, ShortcutOrigin, Drawable?) -> Unit,
+    onTileActions: (TileActionsRequest) -> Unit,
     onOpenPanel: (TilePanelRequest) -> Unit,
 ) {
     val longPress by rememberUpdatedState(onEmptyLongPress)
@@ -118,17 +127,21 @@ internal fun HomeGrid(
     val radius = store.tileCornerRadius.dp
     val tileShape = remember(radius) { RoundedCornerShape(radius) }
     val regionSelected by rememberUpdatedState(onAddRegion)
-    val moveTile by rememberUpdatedState(onMove)
     var selection by remember(page.id, page.columns, editing) { mutableStateOf<GridRegion?>(null) }
-    var moving by remember(page.id, page.columns, editing) { mutableStateOf<TileMove?>(null) }
+    val moving = if (editing) tileDrag.preview else null
     val bend = bendTiles && !editing
-    val momentum = rememberGridMomentum(scroll, bend)
+    val drop = moving?.drop
+    val dropRegions = buildList {
+        if (drop?.pageId == page.id) add(drop.tile.region.copy(cell = drop.cell))
+        if (drop?.sourceId == page.id && drop.swap != null) add(drop.swap.region.copy(cell = drop.swapCell))
+    }
+    val dropColor = if (moving?.allowed == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
     val cascadePosition: (Tile) -> Int = { tile ->
         tile.cell.row + if (direction == LayoutDirection.Ltr) tile.cell.column else page.columns - tile.right
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val gapPx = with(density) { 4.dp.roundToPx() }
-        val marginPx = with(density) { 16.dp.roundToPx() }
+        val marginPx = with(density) { (if (store.compactHomeMargins) 8.dp else 16.dp).roundToPx() }
         val pitchPx = ((constraints.maxWidth - marginPx * 2 + gapPx) / page.columns).coerceAtLeast(gapPx + 1)
         val gap = with(density) { gapPx.toDp() }
         val margin = with(density) { marginPx.toDp() }
@@ -148,6 +161,18 @@ internal fun HomeGrid(
         val rowCount = page.rowCount ?: if (editing) {
             maxOf(page.occupiedRows + 1, rows.rowsThatFit)
         } else page.occupiedRows
+        val dropLayout = if (editing) {
+            val grid = remember(scroll, direction, marginPx, pitchPx, gapPx, rows, page.columns, rowCount) {
+                TileDropGrid(scroll, direction, marginPx, pitchPx, gapPx, rows, page.columns, rowCount)
+            }
+            DisposableEffect(tileDrag, page.id, grid) {
+                tileDrag.grids[page.id] = grid
+                onDispose {
+                    if (tileDrag.grids[page.id] === grid) tileDrag.grids.remove(page.id)
+                }
+            }
+            Modifier.onGloballyPositioned { grid.coordinates = it }
+        } else Modifier
         if (editing) SideEffect { onRowsMeasured(rowCount) }
         val groups = remember(page.tiles, rowCount) { rowGroups(page.tiles, rowCount) }
         val cascadeStart = remember(scroll, groups, direction, page.columns) {
@@ -164,12 +189,11 @@ internal fun HomeGrid(
         } else {
             MaterialTheme.colorScheme.primaryContainer
         }
-        val scrollMotion = if (bend) Modifier.nestedScroll(momentum) else Modifier
         LazyColumn(
-            Modifier.fillMaxSize().then(scrollMotion),
+            Modifier.fillMaxSize().then(dropLayout),
             state = scroll,
             contentPadding = contentPadding,
-            overscrollEffect = if (bend) null else rememberOverscrollEffect(),
+            overscrollEffect = rememberOverscrollEffect(),
         ) {
             items(groups, key = { it.rows.first }) { group ->
                 val groupTop = rowTop(group.rows.first)
@@ -203,47 +227,43 @@ internal fun HomeGrid(
                     }
                     for (tile in group.tiles) {
                         key(tile.cell) {
-                            val drag = if (editing) Modifier.gridDrag(
-                                tile.cell, pitch, rows, direction, page.columns, rowCount, relative = true,
-                                onStart = { moving = TileMove(tile, tile.cell) },
-                                onChange = { moving = TileMove(tile, it) },
-                                onFinish = { dropped ->
-                                    val move = moving
-                                    moving = null
-                                    if (dropped && move != null && move.destination != tile.cell &&
-                                        move.destination.row + tile.rows <= rowCount
-                                    ) {
-                                        moveTile(tile.cell, move.destination)
-                                    }
-                                },
-                            ) else Modifier
+                            val actionAnchor = remember { ShortcutOrigin() }
                             val rowOffset = rowTop(tile.cell.row) - groupTop
-                            val tileMotion = if (bend) Modifier.bendTile(
-                                scroll, momentum, group.rows.first, rowOffset,
-                                (tile.cell.column + tile.columns / 2f) * 2f / page.columns - 1f,
-                            ) else Modifier
+                            val columnBias = (tile.cell.column + tile.columns / 2f) * 2f / page.columns - 1f
+                            val tileMotion = if (bend) Modifier.bendTile(columnBias, pageOffset) else Modifier
+                            val movingTile = moving?.sourceId == page.id && moving.tile == tile
+                            val swappingTile = moving?.allowed == true && drop?.pageId == page.id && drop.swap == tile
                             val modifier = Modifier
                                 .offset(margin + pitch * tile.cell.column, rowOffset)
                                 .size(pitch * tile.columns - gap, rowHeight(tile.cell.row, tile.rows))
-                                .then(drag)
-                                .alpha(if (moving?.tile?.cell == tile.cell) 0.45f else 1f)
+                                .alpha(if (movingTile || swappingTile) 0.45f else 1f)
                                 .then(tileMotion)
-                                .then(if (editing) Modifier else Modifier.cascadeTile(
-                                    returnMotion, cascadeStart, cascadePosition(tile),
-                                ))
+                                .then(
+                                    if (editing) Modifier else Modifier
+                                        .cascadeTile(returnMotion, lockProgress, cascadeStart, cascadePosition(tile))
+                                        .onGloballyPositioned { actionAnchor.coordinates = it },
+                                )
                             val surface = remember(colors, tile, page, pitch, gap, direction, rows, density, aero) {
                                 colors.surfaceFor(tile, page, pitch, gap, direction, rows, density, aero)
+                            }
+                            val tileText = Color(tile.textColor ?: colors.text)
+                            val openActions: (String) -> Unit = { label ->
+                                val bounds = actionAnchor.coordinates?.takeIf { it.isAttached }?.boundsInRoot()
+                                if (bounds != null && !bounds.isEmpty) {
+                                    onTileActions(TileActionsRequest(page.id, tile, label, bounds, surface.color, tileText))
+                                }
                             }
                             when (val item = tile.content) {
                                 is TileContent.Shortcut -> {
                                     val entry = entries[item.component]
                                     val label = aliases[item.component.flattenToString()] ?: entry?.label ?: item.label
                                     val visual = ShortcutVisual(
-                                        item, label, Color(tile.textColor ?: colors.text), surface.color, store.tileLabelPosition, radius,
+                                        item, label, tileText, surface.color, store.tileLabelPosition, radius,
                                     )
                                     ShortcutTile(
                                         visual, entry, editing, expandOnLaunch, modifier, surface.fill,
                                         onEdit = { onEdit(tile) },
+                                        onActions = { openActions(label) },
                                         onOpen = { origin, icon -> onOpenApp(visual, origin, icon) },
                                     )
                                 }
@@ -262,6 +282,7 @@ internal fun HomeGrid(
                                     WidgetTile(
                                         item, widgets, editing, modifier.clip(tileShape).then(surface.fill),
                                         onEdit = { onEdit(tile) },
+                                        onActions = { openActions(item.label) },
                                         onLaunch = launch?.takeIf { item.widgetId > 0 }?.let { preview ->
                                             { origin -> onOpenApp(preview, origin, icon) }
                                         },
@@ -270,25 +291,23 @@ internal fun HomeGrid(
                                 }
                                 is TileContent.StickyNote, is TileContent.Folder, TileContent.AllApps -> BuiltInTile(
                                     tile, page.id, drawerOrigins, store, colors, editing, modifier.clip(tileShape).then(surface.fill),
+                                    entries = entries, animateFolderPreview = animateFolderPreviews,
                                     panelColor = surface.color,
-                                    onEdit = { onEdit(tile) }, onOpen = onOpenPanel,
+                                    onEdit = { onEdit(tile) }, onActions = openActions, onOpen = onOpenPanel,
                                 )
                             }
                         }
                     }
-                    moving?.let { move ->
-                        val region = move.tile.region.copy(cell = move.destination)
+                    for (region in dropRegions) {
                         val first = maxOf(region.cell.row, group.rows.first)
                         val last = minOf(region.bottom, group.rows.last + 1)
                         val width = minOf(region.right, page.columns) - region.cell.column
                         if (first < last && width > 0) {
-                            val allowed = region.bottom <= rowCount && page.canPlace(region, replacing = move.tile.cell)
-                            val tint = if (allowed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             Box(
                                 Modifier.offset(margin + pitch * region.cell.column, rowTop(first) - groupTop)
                                     .size(pitch * width - gap, rowHeight(first, last - first))
-                                    .background(tint.copy(alpha = 0.30f))
-                                    .border(2.dp, tint),
+                                    .background(dropColor.copy(alpha = 0.30f))
+                                    .border(2.dp, dropColor),
                             )
                         }
                     }
@@ -319,28 +338,22 @@ internal fun HomeGrid(
     }
 }
 
-private data class TileMove(val tile: Tile, val destination: Cell)
-
 private fun Modifier.gridDrag(
     cell: Cell, pitch: Dp, gridRows: GridRows, direction: LayoutDirection, columns: Int, rows: Int,
-    relative: Boolean = false,
     onStart: () -> Unit,
     onChange: (Cell) -> Unit,
     onFinish: (Boolean) -> Unit,
-) = pointerInput(cell, pitch, gridRows, direction, columns, rows, relative) {
+) = pointerInput(cell, pitch, gridRows, direction, columns, rows) {
     val step = pitch.toPx()
-    var start = Offset.Zero
     detectDragGesturesAfterLongPress(
-        onDragStart = { start = it; onStart() },
+        onDragStart = { onStart() },
         onDragEnd = { onFinish(true) },
         onDragCancel = { onFinish(false) },
     ) { change, _ ->
         val point = change.position
         val sign = if (direction == LayoutDirection.Ltr) 1 else -1
-        val columnOffset = if (relative) ((point.x - start.x) * sign / step).roundToInt()
-        else floor((if (sign == 1) point.x else size.width - point.x) / step).toInt()
-        val rowOffset = if (relative) gridRows.nearestRowOffset(point.y - start.y)
-        else gridRows.rowAt(gridRows.top(cell.row) + point.y) - cell.row
+        val columnOffset = floor((if (sign == 1) point.x else size.width - point.x) / step).toInt()
+        val rowOffset = gridRows.rowAt(gridRows.top(cell.row) + point.y) - cell.row
         onChange(Cell(
             (cell.column + columnOffset).coerceIn(0, columns - 1),
             (cell.row + rowOffset).coerceIn(0, rows - 1),
@@ -372,6 +385,7 @@ private fun ShortcutTile(
     modifier: Modifier,
     fill: Modifier,
     onEdit: () -> Unit,
+    onActions: () -> Unit,
     onOpen: (ShortcutOrigin, Drawable?) -> Unit,
 ) {
     val origin = remember(visual.item.component) { ShortcutOrigin() }
@@ -403,7 +417,12 @@ private fun ShortcutTile(
         modifier.onGloballyPositioned { origin.coordinates = it }
             .then(pressFeedback)
             .semantics { if (!visual.item.showLabel) contentDescription = visual.label }
-            .clickable(role = Role.Button) { if (editing) onEdit() else onOpen(origin, icon) }
+            .combinedClickable(
+                role = Role.Button,
+                onLongClickLabel = if (editing) null else stringResource(R.string.tile_actions),
+                onLongClick = onActions.takeUnless { editing },
+                onClick = { if (editing) onEdit() else onOpen(origin, icon) },
+            )
             .graphicsLayer {
                 shape = RoundedCornerShape(visual.cornerRadius)
                 clip = true
@@ -439,12 +458,36 @@ internal fun ShortcutContents(
     centerIconProgress: () -> Float = { 0f },
 ) {
     val (item, label, textColor, _, labelPosition) = visual
-    if (item.showIcon && item.showLabel) {
+    TileIconContents(
+        label, textColor, labelPosition,
+        modifier = modifier,
+        showIcon = item.showIcon, showLabel = item.showLabel,
+        iconModifier = iconModifier, labelModifier = labelModifier, centerIconProgress = centerIconProgress,
+    ) { slotModifier ->
+        AppIcon(icon, label, Modifier.size(32.dp).then(slotModifier), textColor)
+    }
+}
+
+@Composable
+internal fun TileIconContents(
+    label: String,
+    textColor: Color,
+    labelPosition: TileLabelPosition,
+    modifier: Modifier = Modifier,
+    showIcon: Boolean,
+    showLabel: Boolean = true,
+    compactLabel: Boolean = showIcon,
+    iconModifier: Modifier = Modifier,
+    labelModifier: Modifier = Modifier,
+    centerIconProgress: () -> Float = { 0f },
+    iconContent: @Composable (Modifier) -> Unit,
+) {
+    if (showIcon && showLabel) {
         Layout(
             modifier = modifier.fillMaxSize(),
             content = {
-                AppIcon(icon, label, Modifier.size(32.dp).then(iconModifier), textColor)
-                ShortcutLabel(label, textColor, labelPosition, hasIcon = true, modifier = labelModifier)
+                iconContent(iconModifier)
+                TileLabel(label, textColor, labelPosition, compactLabel, maxLines = 1, modifier = labelModifier)
             },
         ) { children, constraints ->
             val width = constraints.maxWidth
@@ -476,12 +519,12 @@ internal fun ShortcutContents(
         }
     } else {
         Box(modifier.fillMaxSize()) {
-            if (item.showIcon) {
-                AppIcon(icon, label, Modifier.align(Alignment.Center).size(32.dp).then(iconModifier), textColor)
+            if (showIcon) {
+                iconContent(Modifier.align(Alignment.Center).then(iconModifier))
             }
-            if (item.showLabel) {
-                ShortcutLabel(
-                    label, textColor, labelPosition, hasIcon = false,
+            if (showLabel) {
+                TileLabel(
+                    label, textColor, labelPosition, compactLabel, maxLines = 2,
                     modifier = Modifier.align(labelPosition.alignment).then(labelModifier),
                 )
             }
@@ -490,21 +533,22 @@ internal fun ShortcutContents(
 }
 
 @Composable
-private fun ShortcutLabel(
+private fun TileLabel(
     label: String,
     color: Color,
     position: TileLabelPosition,
-    hasIcon: Boolean,
+    compact: Boolean,
+    maxLines: Int,
     modifier: Modifier = Modifier,
 ) {
     val sizes = LocalAppearanceStore.current.fontSizes
-    val style = if (hasIcon) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium
+    val style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium
     Text(
         label,
         modifier.padding(tileLabelPadding),
         color = color,
         style = style.scaledBy(sizes.appLabels),
-        maxLines = if (hasIcon) 1 else 2,
+        maxLines = maxLines,
         textAlign = position.textAlign,
         overflow = TextOverflow.Ellipsis,
     )
@@ -517,29 +561,67 @@ private fun WidgetTile(
     editing: Boolean,
     modifier: Modifier,
     onEdit: () -> Unit,
+    onActions: () -> Unit,
     onLaunch: ((ShortcutOrigin) -> Unit)?,
     onReconnect: () -> Unit,
 ) {
     val origin = remember(item.widgetId) { ShortcutOrigin() }
     DisposableEffect(origin) { onDispose { origin.coordinates = null } }
-    Box(modifier.onGloballyPositioned { origin.coordinates = it }) {
-        if (item.widgetId <= 0 && item.provider != null) {
-            androidx.compose.material3.TextButton(
-                onClick = if (editing) onEdit else onReconnect,
-                modifier = Modifier.align(Alignment.Center),
-            ) { Text(stringResource(R.string.reconnect_widget, item.label)) }
+    val actionLabel = stringResource(R.string.tile_actions)
+    val reconnecting = item.widgetId <= 0 && item.provider != null
+    val nativeActions = onActions.takeIf { !editing && !reconnecting && onLaunch == null }
+    Box(
+        modifier.onGloballyPositioned { origin.coordinates = it }.then(
+            if (nativeActions == null) Modifier else Modifier.semantics {
+                onLongClick(actionLabel) {
+                    nativeActions()
+                    true
+                }
+            },
+        ),
+    ) {
+        if (reconnecting) {
+            Box(
+                Modifier.fillMaxSize().combinedClickable(
+                    role = Role.Button,
+                    onLongClickLabel = actionLabel,
+                    onLongClick = onActions.takeUnless { editing },
+                    onClick = if (editing) onEdit else onReconnect,
+                ).padding(tileLabelPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(stringResource(R.string.reconnect_widget, item.label), textAlign = TextAlign.Center)
+            }
         } else key(item.widgetId) {
             AndroidView(
                 factory = { context ->
-                    widgets.createView(context, item.widgetId) ?: TextView(context).apply {
-                        setText(R.string.widget_unavailable)
-                        gravity = Gravity.CENTER
+                    FrameLayout(context).apply {
+                        val widget = widgets.viewFor(context, item.widgetId)
+                        if (widget != null) {
+                            // Row regrouping or a screen move can mount the new tile before
+                            // the old one is released. Only the container belongs to Compose.
+                            widget.clearTileTouch()
+                            (widget.parent as? ViewGroup)?.removeView(widget)
+                            addView(widget, MATCH_PARENT, MATCH_PARENT)
+                        } else {
+                            addView(TextView(context).apply {
+                                setText(R.string.widget_unavailable)
+                                gravity = Gravity.CENTER
+                            }, MATCH_PARENT, MATCH_PARENT)
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-                update = {
-                    (it as? HostedWidgetView)?.zeroPadding = item.zeroPadding
-                    it.importantForAccessibility = if (editing || onLaunch != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                onRelease = { container ->
+                    (container.getChildAt(0) as? HostedWidgetView)?.clearTileTouch()
+                    container.removeAllViews()
+                },
+                update = { container ->
+                    (container.getChildAt(0) as? HostedWidgetView)?.apply {
+                        zeroPadding = item.zeroPadding
+                        this.onActions = nativeActions
+                    }
+                    container.importantForAccessibility = if (editing || onLaunch != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 },
             )
@@ -556,7 +638,10 @@ private fun WidgetTile(
             Box(
                 Modifier.fillMaxSize()
                     .semantics { contentDescription = item.label }
-                    .clickable(role = Role.Button) { onLaunch(origin) },
+                    .combinedClickable(
+                        role = Role.Button, onLongClickLabel = actionLabel, onLongClick = onActions,
+                        onClick = { onLaunch(origin) },
+                    ),
             )
         }
     }

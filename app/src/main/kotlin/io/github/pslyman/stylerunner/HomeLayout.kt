@@ -45,6 +45,79 @@ data class GridRegion(val cell: Cell, val columns: Int = 1, val rows: Int = 1) {
     }
 }
 
+internal data class TileDrop(
+    val sourceId: String,
+    val tile: Tile,
+    val pageId: String,
+    val cell: Cell,
+    val swap: Tile? = null,
+    val swapCell: Cell = tile.cell,
+) {
+    fun placements(): List<TileDrop> {
+        val larger = swap ?: return listOf(this)
+        if (sourceId != pageId || tile.columns > larger.columns || tile.rows > larger.rows ||
+            (tile.columns == larger.columns && tile.rows == larger.rows)
+        ) {
+            return listOf(copy(cell = larger.cell))
+        }
+
+        val column = cell.column.coerceIn(larger.cell.column, larger.right - tile.columns)
+        val row = cell.row.coerceIn(larger.cell.row, larger.bottom - tile.rows)
+        val insertions = buildList {
+            if (tile.rows < larger.rows) {
+                add(copy(
+                    cell = Cell(column, larger.cell.row),
+                    swapCell = larger.cell.copy(row = larger.cell.row + tile.rows),
+                ))
+                add(copy(
+                    cell = Cell(column, larger.bottom - tile.rows),
+                    swapCell = larger.cell.copy(row = larger.cell.row - tile.rows),
+                ))
+            }
+            if (tile.columns < larger.columns) {
+                add(copy(
+                    cell = Cell(larger.cell.column, row),
+                    swapCell = larger.cell.copy(column = larger.cell.column + tile.columns),
+                ))
+                add(copy(
+                    cell = Cell(larger.right - tile.columns, row),
+                    swapCell = larger.cell.copy(column = larger.cell.column - tile.columns),
+                ))
+            }
+        }
+        val nearest = insertions.minOf { it.cell.distanceTo(cell) }
+        // Stay at the edge the user aimed for. At a corner, favor shifting into the space they freed.
+        return insertions.filter { it.cell.distanceTo(cell) == nearest }.sortedWith(
+            compareByDescending<TileDrop> { larger.region.copy(cell = it.swapCell).overlaps(tile.region) }
+                .thenBy { it.swapCell.distanceTo(larger.cell) },
+        )
+    }
+
+    fun place(source: HomePage, destination: HomePage): Pair<HomePage, HomePage>? {
+        if (source.id != sourceId || destination.id != pageId || tile !in source.tiles) return null
+        val samePage = source.id == destination.id
+        if (swap == null && samePage) {
+            val updated = source.movingTile(tile.cell, cell) ?: return null
+            return updated to updated
+        }
+        val moved = tile.copy(cell = cell)
+        if (swap != null && (swap !in destination.tiles || !moved.overlaps(swap) || (samePage && swap == tile))) {
+            return null
+        }
+
+        val emptySource = source.copy(tiles = source.tiles - tile)
+        val target = if (samePage) emptySource else destination
+        val emptyTarget = if (swap == null) target else target.copy(tiles = target.tiles - swap)
+        val placed = emptyTarget.withTile(moved) ?: return null
+        val returnPage = if (samePage) placed else emptySource
+        // On the same page, the second placement also checks the first tile's new footprint.
+        val returned = if (swap == null) returnPage else returnPage.withTile(swap.copy(cell = swapCell)) ?: return null
+        return returned to if (samePage) returned else placed
+    }
+}
+
+private fun Cell.distanceTo(other: Cell) = abs(column - other.column) + abs(row - other.row)
+
 sealed interface TileContent {
     data class Shortcut(
         val component: ComponentName,
@@ -67,12 +140,23 @@ sealed interface TileContent {
 
     data class StickyNote(val id: String) : TileContent
 
-    data class Folder(val name: String, val apps: List<FolderApp>) : TileContent
+    data class Folder(
+        val name: String,
+        val apps: List<FolderApp>,
+        val packedIcon: String? = null,
+        val preview: FolderPreview = FolderPreview.ICON_OR_LABEL,
+    ) : TileContent
 
     data object AllApps : TileContent
 }
 
 data class FolderApp(val component: ComponentName, val label: String)
+
+enum class FolderPreview(val label: Int) {
+    ICON_OR_LABEL(R.string.folder_preview_icon),
+    CASCADE(R.string.folder_preview_cascade),
+    CAROUSEL(R.string.folder_preview_carousel),
+}
 
 data class Tile(
     val cell: Cell,
@@ -204,6 +288,8 @@ class HomeStore(context: Context) {
         private set
     internal var tileCornerRadius by mutableIntStateOf(preferences.getInt("tileCornerRadius", 0).coerceIn(0, 32))
         private set
+    internal var compactHomeMargins by mutableStateOf(preferences.getBoolean("compactHomeMargins", false))
+        private set
     internal var iconPackPackage by mutableStateOf(preferences.getString("iconPack", null))
         private set
     internal var background by mutableStateOf(
@@ -245,7 +331,12 @@ class HomeStore(context: Context) {
     )
         private set
     var drawerSettings by mutableStateOf(
-        DrawerSettings(preferences.getBoolean("drawerGrid", false), preferences.getBoolean("drawerKeyboard", false)),
+        DrawerSettings(
+            grid = preferences.getBoolean("drawerGrid", false),
+            autoKeyboard = preferences.getBoolean("drawerKeyboard", false),
+            listIcons = preferences.getBoolean("drawerListIcons", false),
+            searchHiddenApps = preferences.getBoolean("drawerSearchHidden", false),
+        ),
     )
         private set
     internal var motionSettings by mutableStateOf(
@@ -304,9 +395,19 @@ class HomeStore(context: Context) {
         return true
     }
 
-    fun moveTile(pageId: String, from: Cell, to: Cell) {
-        val page = pages.find { it.id == pageId } ?: return
-        page.movingTile(from, to)?.let(::update)
+    internal fun moveTile(drop: TileDrop) {
+        val source = pages.find { it.id == drop.sourceId } ?: return
+        val destination = pages.find { it.id == drop.pageId } ?: return
+        if (source.id == destination.id && drop.tile.cell == drop.cell) return
+        val (updatedSource, updatedDestination) = drop.place(source, destination) ?: return
+        // Save both positions together, keeping the note and widget identities on their tiles.
+        save(pages.map { page ->
+            when (page.id) {
+                source.id -> updatedSource
+                destination.id -> updatedDestination
+                else -> page
+            }
+        })
     }
 
     fun removeRow(pageId: String, row: Int, total: Int): List<Tile> {
@@ -424,6 +525,11 @@ class HomeStore(context: Context) {
         tileCornerRadius = updated
     }
 
+    internal fun setCompactHomeMargins(enabled: Boolean) {
+        preferences.edit { putBoolean("compactHomeMargins", enabled) }
+        compactHomeMargins = enabled
+    }
+
     internal fun setAppHidden(key: String, label: String?) {
         val updated = if (label == null) hiddenApps - key else hiddenApps + (key to label)
         preferences.edit { putString("hiddenApps", JSONObject(updated).toString()) }
@@ -484,6 +590,8 @@ class HomeStore(context: Context) {
         preferences.edit {
             putBoolean("drawerGrid", updated.grid)
             putBoolean("drawerKeyboard", updated.autoKeyboard)
+            putBoolean("drawerListIcons", updated.listIcons)
+            putBoolean("drawerSearchHidden", updated.searchHiddenApps)
         }
         drawerSettings = updated
     }
@@ -553,7 +661,12 @@ internal data class HomeBackground(val color: Int, val image: String? = null, va
 }
 internal data class FontSizes(val notes: Int = 100, val appLabels: Int = 100)
 
-data class DrawerSettings(val grid: Boolean, val autoKeyboard: Boolean)
+data class DrawerSettings(
+    val grid: Boolean,
+    val autoKeyboard: Boolean,
+    val listIcons: Boolean,
+    val searchHiddenApps: Boolean,
+)
 
 private fun Map<String, String>.withAlias(component: ComponentName, name: String): Map<String, String> {
     val key = component.flattenToString()
@@ -628,6 +741,8 @@ internal fun Tile.toJson(): JSONObject = JSONObject()
             }
             is TileContent.Folder -> put("folder", JSONObject()
                 .put("name", item.name)
+                .put("packedIcon", item.packedIcon)
+                .put("preview", item.preview.takeUnless { it == FolderPreview.ICON_OR_LABEL }?.name)
                 .put("apps", JSONArray(item.apps.map {
                     JSONObject().put("component", it.component.flattenToString()).put("label", it.label)
                 })))
@@ -643,14 +758,20 @@ internal fun tileFromJson(value: JSONObject): Tile {
         value.has("folder") -> {
             val folder = value.getJSONObject("folder")
             val apps = folder.getJSONArray("apps")
-            TileContent.Folder(folder.getString("name"), List(apps.length()) { index ->
-                val app = apps.getJSONObject(index)
-                FolderApp(
-                    ComponentName.unflattenFromString(app.getString("component"))
-                        ?: throw JSONException("Invalid folder app component"),
-                    app.getString("label"),
-                )
-            })
+            TileContent.Folder(
+                name = folder.getString("name"),
+                apps = List(apps.length()) { index ->
+                    val app = apps.getJSONObject(index)
+                    FolderApp(
+                        ComponentName.unflattenFromString(app.getString("component"))
+                            ?: throw JSONException("Invalid folder app component"),
+                        app.getString("label"),
+                    )
+                },
+                packedIcon = folder.optString("packedIcon").takeIf { PackedIcon.decode(it) != null },
+                preview = FolderPreview.entries.firstOrNull { it.name == folder.optString("preview") }
+                    ?: FolderPreview.ICON_OR_LABEL,
+            )
         }
         value.has("widgetId") -> TileContent.Widget(
             value.getInt("widgetId"), value.getString("label"), value.getBoolean("zeroPadding"),

@@ -59,6 +59,7 @@ internal fun TilePanel(
     durationMillis: Int,
     onClosed: () -> Unit,
     onDismiss: () -> Unit = {},
+    pullOffset: () -> Float = { 0f },
     drawer: @Composable (Boolean) -> Unit,
 ) {
     val expanded = remember(request) { Animatable(0f) }
@@ -102,6 +103,7 @@ internal fun TilePanel(
                             translationY = size.height * 0.28f * remaining
                             alpha = expanded.value
                         }
+                        translationY += pullOffset() * expanded.value
                         shape = RoundedCornerShape(request.cornerRadius * remaining)
                         clip = true
                     }

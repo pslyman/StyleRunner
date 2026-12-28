@@ -103,14 +103,21 @@ internal fun LauncherSettings(
             SettingsLink(SettingsPage.TILE_LABELS, stringResource(store.tileLabelPosition.label), open)
             SettingsLink(SettingsPage.FONT_SIZES, stringResource(R.string.font_sizes_description), open)
             SettingsLink(SettingsPage.ICON_PACK, onChoose = open)
+            ToggleOption(stringResource(R.string.compact_home_margins), store.compactHomeMargins, onChange = store::setCompactHomeMargins)
         }
         SettingsPage.DRAWER -> SettingsMenu(R.string.all_apps, onClose = back) {
             val drawer = store.drawerSettings
             ToggleOption(stringResource(R.string.app_icon_grid), drawer.grid) {
                 store.updateDrawerSettings(drawer.copy(grid = it))
             }
+            ToggleOption(stringResource(R.string.app_list_icons), drawer.listIcons) {
+                store.updateDrawerSettings(drawer.copy(listIcons = it))
+            }
             ToggleOption(stringResource(R.string.auto_keyboard), drawer.autoKeyboard) {
                 store.updateDrawerSettings(drawer.copy(autoKeyboard = it))
+            }
+            ToggleOption(stringResource(R.string.search_hidden_apps), drawer.searchHiddenApps) {
+                store.updateDrawerSettings(drawer.copy(searchHiddenApps = it))
             }
             SettingsLink(SettingsPage.HIDDEN_APPS, onChoose = open)
         }
@@ -188,7 +195,7 @@ private fun ConfigurationSettings(onExport: () -> Unit, onImport: () -> Unit, on
 }
 
 @Composable
-private fun SettingsHeading(title: String) {
+internal fun SettingsHeading(title: String) {
     Text(
         title, Modifier.padding(vertical = 6.dp).semantics { heading() },
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,

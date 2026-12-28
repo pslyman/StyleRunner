@@ -71,12 +71,10 @@ internal class AeroPalette(private val accent: Color, private val glass: Float) 
 }
 
 internal fun WallpaperColors?.aeroAccent(): Int? {
-    if (this == null) return null
     val hsl = FloatArray(3)
-    return listOfNotNull(primaryColor, secondaryColor, tertiaryColor).firstNotNullOfOrNull { candidate ->
-        val color = candidate.toArgb()
+    return swatchColors().firstOrNull { color ->
         ColorUtils.colorToHSL(color, hsl)
-        color.takeIf { hsl[1] >= 0.14f && hsl[2] in 0.08f..0.92f }
+        hsl[1] >= 0.14f && hsl[2] in 0.08f..0.92f
     }
 }
 

@@ -2,14 +2,21 @@ package io.github.pslyman.stylerunner
 
 import android.animation.ValueAnimator
 import android.content.ComponentName
+import android.content.pm.ShortcutInfo
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
@@ -37,42 +44,57 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,12 +115,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Collator
@@ -117,6 +145,37 @@ private val navigationFade = Brush.verticalGradient(
     1f to Color.Black.copy(alpha = 0.85f),
 )
 
+@OptIn(ExperimentalFoundationApi::class)
+private class HomePageScroll(item: Int = 0, offset: Int = 0, var cacheRows: Boolean = false) {
+    val list = LazyListState(
+        object : LazyLayoutCacheWindow {
+            override fun Density.calculateAheadWindow(viewport: Int) = if (cacheRows) viewport / 3 else 0
+            override fun Density.calculateBehindWindow(viewport: Int) = if (cacheRows) viewport / 4 else 0
+        },
+        firstVisibleItemIndex = item,
+        firstVisibleItemScrollOffset = offset,
+    )
+}
+
+private val pageScrollSaver = Saver<MutableMap<String, HomePageScroll>, Bundle>(
+    save = { states ->
+        Bundle().apply {
+            for ((id, pageScroll) in states) {
+                val state = pageScroll.list
+                val item = state.firstVisibleItemIndex
+                val offset = state.firstVisibleItemScrollOffset
+                if (item != 0 || offset != 0) putIntArray(id, intArrayOf(item, offset))
+            }
+        }
+    },
+    restore = { positions ->
+        positions.keySet().associateWithTo(mutableMapOf()) { id ->
+            val position = checkNotNull(positions.getIntArray(id))
+            HomePageScroll(position[0], position[1])
+        }
+    },
+)
+
 @Composable
 internal fun HomeWorkspace(
     store: HomeStore,
@@ -124,31 +183,38 @@ internal fun HomeWorkspace(
     apps: List<AppEntry>?,
     canSetHome: Boolean,
     wallpaperSupported: Boolean,
-    systemWallpaperAccent: Int?,
     homeRequests: Int,
     returnRequests: Int,
+    unlockRequests: Int,
     returnMotion: HomeReturnMotion,
+    unlockBackdropProgress: State<Float>,
     onSetHome: () -> Unit,
-    onSystemGesture: (GestureAction) -> Unit,
+    canLockScreen: () -> Boolean,
+    onSystemGesture: (GestureAction) -> Boolean,
     onAccessibilitySettings: () -> Unit,
     onPickBackground: () -> Unit,
     configBusy: Boolean,
     onConfigExport: () -> Unit,
     onConfigImport: () -> Unit,
     onOpenApp: (ComponentName, String, Rect?, ShortcutOrigin?, TileLaunch) -> Boolean,
+    onAppInfo: (ComponentName, String) -> Boolean,
+    appShortcuts: (ComponentName) -> List<ShortcutInfo>,
+    onOpenNativeShortcut: (ShortcutInfo) -> Boolean,
 ) {
     val pages = store.pages
     val aliases = store.aliases
     val colors = store.colors
     val headers = store.screenHeaders
     val motion = store.motionSettings
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val pageSwipeMillis = motion.duration(MotionAnimation.PAGE_SWIPE)
     val pageSnap = remember(pageSwipeMillis) { tween<Float>(pageSwipeMillis, easing = FastOutSlowInEasing) }
     val showWallpaper = wallpaperSupported && store.usesSystemWallpaper
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val aeroSettings = store.aero
-    val wallpaperAccent = if (aeroSettings.enabled || showSettings) aeroWallpaperAccent(store, showWallpaper, systemWallpaperAccent)
-    else AERO_FALLBACK_ACCENT
+    val wallpaperAccent = if (aeroSettings.enabled || showSettings) {
+        aeroWallpaperAccent(store, showWallpaper, LocalSystemWallpaperColors.current.aeroAccent())
+    } else AERO_FALLBACK_ACCENT
     val aero = remember(aeroSettings, wallpaperAccent) { aeroSettings.takeIf { it.enabled }?.palette(wallpaperAccent) }
     val scheme = remember(aero?.controlAccent, aero?.controlContainer) {
         if (aero == null) homeColors else homeColors.copy(
@@ -163,8 +229,30 @@ internal fun HomeWorkspace(
     val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0)) {
         store.pages.size
     }
+    var preloadAnchor by remember(pager) { mutableIntStateOf(pager.settledPage) }
+    LaunchedEffect(pager) {
+        snapshotFlow {
+            pager.settledPage.takeIf { !pager.isScrollInProgress && pager.currentPageOffsetFraction == 0f }
+        }.collectLatest { page ->
+            if (page == null || page == preloadAnchor) return@collectLatest
+            // Let the landing frame draw before setting up the new offscreen neighbor.
+            withFrameNanos {}
+            withFrameNanos {}
+            preloadAnchor = page
+        }
+    }
     val pageStates = rememberSaveableStateHolder()
-    val startScroll = rememberLazyListState()
+    val pageScrolls = rememberSaveable(saver = pageScrollSaver) { mutableMapOf() }
+    fun resetPageScrolls() {
+        for (pageScroll in pageScrolls.values) {
+            val scroll = pageScroll.list
+            if (scroll.firstVisibleItemIndex != 0 || scroll.firstVisibleItemScrollOffset != 0 ||
+                scroll.isScrollInProgress
+            ) {
+                scroll.requestScrollToItem(0)
+            }
+        }
+    }
     val drawerOrigins = remember { DrawerTileOrigins() }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val scope = rememberCoroutineScope()
@@ -172,9 +260,7 @@ internal fun HomeWorkspace(
     val changePage: (Int) -> Unit = remember(pager, scope, pageSnap) {
         { page ->
             scope.launch {
-                val origin = pager.settledPage
-                withFrameNanos {} // Let the native drag finish processing the release first.
-                if (!resetPending && pager.settledPage == origin && pager.targetPage != page && page in 0 until pager.pageCount) {
+                if (!resetPending && pager.targetPage != page && page in 0 until pager.pageCount) {
                     pager.animateScrollToPage(page, animationSpec = pageSnap)
                 }
             }
@@ -185,6 +271,7 @@ internal fun HomeWorkspace(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var editing by rememberSaveable { mutableStateOf(false) }
+    val tileDrag = remember { HomeTileDrag() }
     var panel by remember { mutableStateOf<TilePanelRequest?>(null) }
     var panelVisible by remember { mutableStateOf(false) }
     var shortcutLaunch by remember { mutableStateOf<ShortcutLaunch?>(null) }
@@ -197,13 +284,19 @@ internal fun HomeWorkspace(
         }
     }
     val onPanelClosed = { panel = null }
+    val dismissPanel = {
+        closePanel()
+        panel = null
+    }
     var measuredRows by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var rowsPageId by remember { mutableStateOf<String?>(null) }
     var showHomeMenu by remember { mutableStateOf(false) }
     var showEditMenu by remember { mutableStateOf(false) }
     var showColumns by remember { mutableStateOf(false) }
     var screenToEdit by remember { mutableStateOf<HomePage?>(null) }
-    var appToCustomize by remember { mutableStateOf<AppEntry?>(null) }
+    var appToCustomize by remember { mutableStateOf<AppTarget?>(null) }
+    var tileActions by remember { mutableStateOf<TileActionsRequest?>(null) }
+    var tileActionsVisible by remember { mutableStateOf(false) }
     var tileEdit by remember { mutableStateOf<TileEdit?>(null) }
     val entries = remember(apps) { apps.orEmpty().associateBy(AppEntry::component) }
     val orderedApps = remember(apps, aliases) {
@@ -213,12 +306,8 @@ internal fun HomeWorkspace(
             }.thenBy { it.component.flattenToString() },
         )
     }
-    val hidden = store.hiddenApps
-    val drawerApps = remember(orderedApps, hidden) {
-        orderedApps?.filterNot { it.component.flattenToString() in hidden }
-    }
     val openPanel = { request: TilePanelRequest ->
-        if (panel == null && shortcutLaunch == null && !resetPending) {
+        if (panel == null && tileActions == null && shortcutLaunch == null && !resetPending) {
             panel = if (request.content == TileContent.AllApps) {
                 // Use the same tile bounds on close even if the keyboard remeasures Home.
                 val source = request.origin()
@@ -230,7 +319,7 @@ internal fun HomeWorkspace(
         }
     }
     val openShortcut: (ShortcutVisual, ShortcutOrigin, Drawable?) -> Unit = { tile, origin, icon ->
-        if (shortcutLaunch == null && panel == null) {
+        if (shortcutLaunch == null && panel == null && tileActions == null) {
             val style = motion.launch
             val bounds = origin.screenBounds()
             val source = if (style.expandsTile && ValueAnimator.areAnimatorsEnabled()) {
@@ -247,7 +336,19 @@ internal fun HomeWorkspace(
             }
         }
     }
+    var lockMotion by remember { mutableStateOf<Animatable<Float, AnimationVector1D>?>(null) }
+    val locking = lockMotion
+    val performGesture by rememberUpdatedState(onSystemGesture)
+    LaunchedEffect(locking) {
+        if (locking == null) return@LaunchedEffect
+        locking.animateTo(1f, tween(motion.duration(MotionAnimation.APP_RETURN), easing = LinearEasing))
+        // Give the fully black frame time to draw before handing off to Android.
+        withFrameNanos {}
+        if (performGesture(GestureAction.LOCK)) delay(1000)
+        if (lockMotion === locking) lockMotion = null
+    }
     val dispatchGesture by rememberUpdatedState<(HomeGesture) -> Unit> { gesture ->
+        if (lockMotion != null) return@rememberUpdatedState
         val binding = store.gestures.getValue(gesture)
         when (binding.action) {
             GestureAction.DRAWER -> {
@@ -259,17 +360,25 @@ internal fun HomeWorkspace(
                 onOpenApp(component, label, null, null, TileLaunch.SYSTEM)
             }
             GestureAction.NONE -> Unit
-            else -> onSystemGesture(binding.action)
+            GestureAction.LOCK -> {
+                if (gesture == HomeGesture.EMPTY_DOUBLE_TAP && ValueAnimator.areAnimatorsEnabled() && canLockScreen()) {
+                    lockMotion = Animatable(0f)
+                } else {
+                    performGesture(GestureAction.LOCK)
+                }
+            }
+            else -> performGesture(binding.action)
         }
     }
-    val handleGesture: (HomeGesture) -> Unit = remember { { dispatchGesture(it) } }
+    val onSwipeUp: () -> Unit = remember { { dispatchGesture(HomeGesture.UP) } }
+    val onSwipeDown: () -> Unit = remember { { dispatchGesture(HomeGesture.DOWN) } }
     val onEmptyDoubleTap: () -> Unit = remember { { dispatchGesture(HomeGesture.EMPTY_DOUBLE_TAP) } }
     val returnRequest = returnMotion.request
     LaunchedEffect(returnRequest) {
         if (returnRequest > 0) returnMotion.play(returnRequest, motion.duration(MotionAnimation.APP_RETURN))
     }
-
     val resetHome: () -> Unit = {
+        lockMotion = null
         focus.clearFocus(force = true)
         keyboard?.hide()
         panelVisible = false
@@ -282,6 +391,7 @@ internal fun HomeWorkspace(
         rowsPageId = null
         screenToEdit = null
         appToCustomize = null
+        tileActions = null
         tileEdit = null
         resetPending = true
     }
@@ -291,6 +401,7 @@ internal fun HomeWorkspace(
         if (!readyToReset) return@LaunchedEffect
         try {
             val start = store.pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0)
+            resetPageScrolls()
             if (ValueAnimator.areAnimatorsEnabled()) {
                 val duration = motion.duration(MotionAnimation.TO_START)
                 if (pager.getOffsetDistanceInPages(start) != 0f || pager.isScrollInProgress) {
@@ -307,18 +418,8 @@ internal fun HomeWorkspace(
                         with(pager) { updateCurrentPage(start) }
                     }
                 }
-                if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0 ||
-                    startScroll.isScrollInProgress
-                ) {
-                    // The lazy list owns its spring; scale it without replacing Android's own motion setting.
-                    val systemScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-                    withContext(object : MotionDurationScale {
-                        override val scaleFactor = systemScale * duration / MotionAnimation.TO_START.defaultMillis
-                    }) { startScroll.animateScrollToItem(0) }
-                }
             } else {
                 pager.scrollToPage(start)
-                startScroll.scrollToItem(0)
             }
         } finally {
             resetPending = false
@@ -331,24 +432,53 @@ internal fun HomeWorkspace(
         if (returnRequests > 0) {
             shortcutLaunch = null
             closePanel()
+            resetPageScrolls()
         }
+    }
+    LaunchedEffect(unlockRequests) {
+        if (unlockRequests > 0) resetPageScrolls()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        lockMotion = null
+        tileActions = null
         if (!handedOff) shortcutLaunch = null
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { shortcutLaunch = null }
 
-    BackHandler(onBack = resetHome)
+    BackHandler {
+        when {
+            tileActions != null -> tileActionsVisible = false
+            panel != null -> closePanel()
+            showEditMenu -> showEditMenu = false
+            shortcutLaunch != null -> shortcutLaunch = null
+            lockMotion != null -> lockMotion = null
+            else -> resetHome()
+        }
+    }
 
-    HomeTheme(resetHome, scheme) {
+    MaterialTheme(colorScheme = scheme) {
         Surface(
             color = if (showWallpaper) Color.Transparent else MaterialTheme.colorScheme.background,
             contentColor = Color(colors.text),
         ) {
             Box(Modifier.fillMaxSize()) {
-                if (!showWallpaper) HomeBackdrop(store.background, store.images, Modifier.matchParentSize())
-                val accessibility = if (panel != null || showEditMenu) Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                if (!showWallpaper) {
+                    val background = store.background
+                    HomeBackdrop(background, store.images, Modifier.matchParentSize().drawWithContent {
+                        val zoom = 1f + (1f - unlockBackdropProgress.value) * 0.035f
+                        if (zoom > 1f && background.visibleImage != null) {
+                            scale(zoom) { this@drawWithContent.drawContent() }
+                        } else drawContent()
+                    })
+                }
+                Box(Modifier.matchParentSize().drawBehind {
+                    val shade = (1f - unlockBackdropProgress.value) * 0.22f
+                    if (shade > 0f) drawRect(Color.Black, alpha = shade)
+                })
+                val accessibility = if (panel != null || tileActions != null || showEditMenu || locking != null) {
+                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                }
                 else Modifier
                 // Keep the tile grid in place while an overlay reacts to the keyboard.
                 val homeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -377,23 +507,58 @@ internal fun HomeWorkspace(
                         }
                     },
                 ) { topPadding ->
+                    val homeGesturesEnabled = !editing && !resetPending && panel == null && tileActions == null &&
+                        shortcutLaunch == null && locking == null && !showHomeMenu && !showSettings
+                    val folderMotionEnabled = homeGesturesEnabled && tileEdit == null && appToCustomize == null &&
+                        lifecycleState == Lifecycle.State.RESUMED && ValueAnimator.areAnimatorsEnabled()
+                    val defaultPageFling = PagerDefaults.flingBehavior(
+                        pager, snapAnimationSpec = pageSnap, snapPositionalThreshold = 0.25f,
+                    )
+                    val pageFling = remember(pager, defaultPageFling) { defaultPageFling.skipIdleSnap(pager) }
+                    val pageOverscroll = rememberOverscrollEffect()
+                    val pageDrag = if (homeGesturesEnabled) {
+                        Modifier.homePageDrag(pager, direction, pageFling, pageOverscroll, widgets)
+                    } else Modifier
+                    val editDrag = if (editing) with(tileDrag) { Modifier.dragBetweenPages(store, pager, direction) } else Modifier
                     HorizontalPager(
                         state = pager,
-                        modifier = Modifier.fillMaxSize(),
-                        userScrollEnabled = panel == null && !resetPending,
+                        modifier = Modifier.fillMaxSize().then(pageDrag).then(editDrag),
+                        // Lay out nearby tiles and native widgets before they slide onscreen.
+                        beyondViewportPageCount = if (editing) 0 else 1,
+                        userScrollEnabled = panel == null && tileActions == null && !resetPending &&
+                            locking == null && tileDrag.preview == null,
                         key = { store.pages.getOrNull(it)?.id ?: it },
-                        flingBehavior = PagerDefaults.flingBehavior(
-                            pager, snapAnimationSpec = pageSnap, snapPositionalThreshold = 0.25f,
-                        ),
+                        flingBehavior = pageFling,
+                        overscrollEffect = pageOverscroll,
                     ) { index ->
                         val page = store.pages.getOrNull(index) ?: return@HorizontalPager
+                        val gridReady by remember(pager, index) {
+                            derivedStateOf {
+                                abs(index - preloadAnchor) <= 1 ||
+                                    abs(pager.getOffsetDistanceInPages(index)) < 1f
+                            }
+                        }
+                        // A long drag can expose the next grid, but keep the extra offscreen
+                        // slot lightweight throughout a normal one-page swipe.
+                        if (!gridReady && !editing && !resetPending) {
+                            Box(Modifier.fillMaxSize())
+                            return@HorizontalPager
+                        }
                         pageStates.SaveableStateProvider(page.id) {
-                            val scroll = if (page.id == START_PAGE_ID) startScroll else rememberLazyListState()
-                            val homeSwipes = if (!editing && !resetPending && panel == null && shortcutLaunch == null &&
-                                !showHomeMenu && !showSettings
-                            ) Modifier.homeSwipes(scroll, pager, direction, changePage, handleGesture) else Modifier
+                            // Use the vertical cache only after the page settles, so it doesn't compete with paging.
+                            val cacheRows = homeGesturesEnabled && lifecycleState == Lifecycle.State.RESUMED &&
+                                preloadAnchor == index && pager.settledPage == index && !pager.isScrollInProgress
+                            val pageScroll = pageScrolls.getOrPut(page.id) { HomePageScroll(cacheRows = cacheRows) }
+                            SideEffect { pageScroll.cacheRows = cacheRows }
+                            DisposableEffect(pageScroll) {
+                                onDispose { pageScroll.cacheRows = false }
+                            }
+                            val scroll = pageScroll.list
+                            val verticalSwipes = if (homeGesturesEnabled) {
+                                Modifier.verticalEdgeSwipes(scroll, onUp = onSwipeUp, onDown = onSwipeDown)
+                            } else Modifier
                             HomeHeaderOverlay(
-                                Modifier.fillMaxSize().then(homeSwipes),
+                                Modifier.fillMaxSize().then(verticalSwipes),
                                 topInset = topPadding,
                                 showHeader = headers == ScreenHeaders.PER_PAGE,
                                 header = {
@@ -420,12 +585,19 @@ internal fun HomeWorkspace(
                                     widgets = widgets,
                                     drawerOrigins = drawerOrigins,
                                     editing = editing,
-                                    bendTiles = motion.bendTiles && panel == null,
+                                    tileDrag = tileDrag,
+                                    bendTiles = motion.bendTiles && panel == null && ValueAnimator.areAnimatorsEnabled(),
+                                    animateFolderPreviews = folderMotionEnabled && index == pager.settledPage &&
+                                        !pager.isScrollInProgress,
+                                    pageOffset = {
+                                        if (pager.isScrollInProgress) direction * pager.getOffsetDistanceInPages(index) else 0f
+                                    },
                                     expandOnLaunch = motion.launch.expandsTile,
                                     returnMotion = returnMotion,
+                                    lockProgress = locking?.asState(),
                                     onEmptyLongPress = { showHomeMenu = true },
                                     onEmptyDoubleTap = onEmptyDoubleTap.takeIf {
-                                        !editing && panel == null && shortcutLaunch == null &&
+                                        !editing && panel == null && shortcutLaunch == null && locking == null &&
                                             store.gestures.getValue(HomeGesture.EMPTY_DOUBLE_TAP).action != GestureAction.NONE
                                     },
                                     onEditHome = { editing = true },
@@ -441,9 +613,14 @@ internal fun HomeWorkspace(
                                     onRowsMeasured = { count ->
                                         if (index == pager.settledPage) measuredRows = page.id to count
                                     },
-                                    onMove = { from, to -> store.moveTile(page.id, from, to) },
                                     onEdit = { tileEdit = TileEdit(page.id, it.cell, it) },
                                     onOpenApp = openShortcut,
+                                    onTileActions = { request ->
+                                        if (tileActions == null && panel == null && shortcutLaunch == null && !resetPending) {
+                                            tileActions = request
+                                            tileActionsVisible = true
+                                        }
+                                    },
                                     onOpenPanel = openPanel,
                                 )
                             }
@@ -497,18 +674,20 @@ internal fun HomeWorkspace(
                     val duration = motion.duration(MotionAnimation.TILE_PANEL)
                     when (val content = request.content) {
                         TileContent.AllApps -> {
-                            TilePanel(request, panelVisible, duration, onClosed = onPanelClosed) { ready ->
+                            val pull = remember(request) { DrawerPull() }
+                            TilePanel(request, panelVisible, duration, onClosed = onPanelClosed, pullOffset = { pull.offset }) { ready ->
                                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                                     AppDrawer(
-                                        drawerApps, aliases, store.drawerSettings, ready,
+                                        orderedApps, store.hiddenApps.keys, aliases, store.drawerSettings, ready,
+                                        pull = pull,
                                         onClose = closePanel,
                                         onSettings = {
                                             closePanel()
                                             showSettings = true
                                         },
-                                        onCustomize = { appToCustomize = it },
+                                        onCustomize = { appToCustomize = AppTarget(it.component, it.label) },
                                         onOpen = { entry, label, bounds ->
-                                            onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)
+                                            if (onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)) dismissPanel()
                                         },
                                     )
                                 }
@@ -517,7 +696,7 @@ internal fun HomeWorkspace(
                         is TileContent.Folder -> {
                             TilePanel(request, panelVisible, duration, onClosed = onPanelClosed, onDismiss = closePanel) {
                                 FolderContents(content, entries, aliases, closePanel) { entry, label, bounds ->
-                                    if (onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)) closePanel()
+                                    if (onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)) dismissPanel()
                                 }
                             }
                         }
@@ -525,6 +704,48 @@ internal fun HomeWorkspace(
                             NotePanel(request, store, panelVisible, duration, closePanel, onClosed = onPanelClosed)
                         }
                         else -> Unit
+                    }
+                }
+                tileActions?.let { request ->
+                    val content = request.tile.content
+                    val shortcut = content as? TileContent.Shortcut
+                    val app = remember(content, widgets) {
+                        when (content) {
+                            is TileContent.Shortcut -> content.component
+                            is TileContent.Widget -> widgets.providerApp(content)
+                            else -> null
+                        }
+                    }
+                    val nativeShortcuts by produceState(emptyList<ShortcutInfo>(), shortcut?.component) {
+                        val component = shortcut?.component ?: return@produceState
+                        value = withContext(Dispatchers.IO) { appShortcuts(component) }
+                    }
+                    TileActionsMenu(
+                        request, store.tileCornerRadius.dp, tileActionsVisible,
+                        onDismiss = { tileActionsVisible = false },
+                        onClosed = { if (tileActions === request) tileActions = null },
+                        onAppInfo = app?.let { component ->
+                            { if (onAppInfo(component, request.label)) tileActions = null }
+                        },
+                        appShortcuts = nativeShortcuts,
+                        onOpenAppShortcut = { if (onOpenNativeShortcut(it)) tileActions = null },
+                    ) {
+                        if (shortcut != null) {
+                            TileLauncherTool(R.drawable.ic_edit_tile, stringResource(R.string.app_name_and_icon)) {
+                                tileActions = null
+                                appToCustomize = AppTarget(shortcut.component, request.label)
+                            }
+                        } else {
+                            val label = if (content is TileContent.Widget) R.string.edit_widget_action else R.string.edit_tile
+                            TileLauncherTool(R.drawable.ic_edit_tile, stringResource(label)) {
+                                tileActions = null
+                                tileEdit = TileEdit(request.pageId, request.tile.cell, request.tile)
+                            }
+                        }
+                        TileLauncherTool(R.drawable.ic_edit_home, stringResource(R.string.edit_home)) {
+                            tileActions = null
+                            editing = true
+                        }
                     }
                 }
                 shortcutLaunch?.let { request ->
@@ -541,6 +762,16 @@ internal fun HomeWorkspace(
                             }
                         },
                         onClosed = { if (shortcutLaunch === request) shortcutLaunch = null },
+                    )
+                }
+                if (locking != null) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .drawBehind {
+                                val progress = locking.value
+                                drawRect(Color.Black, alpha = progress * progress)
+                            }
+                            .pointerInput(Unit) { detectTapGestures {} },
                     )
                 }
             }
@@ -606,6 +837,7 @@ internal fun HomeWorkspace(
                     val start = store.pages.indexOfFirst { it.id == START_PAGE_ID }
                     store.removePage(page.id)?.let { removed ->
                         pager.requestScrollToPage(if (index > start) index - 1 else index)
+                        pageScrolls.remove(page.id)
                         pageStates.removeState(page.id)
                         removed.tiles.forEach {
                             (it.content as? TileContent.Widget)?.let { widget -> widgets.remove(widget.widgetId) }
@@ -631,20 +863,26 @@ internal fun HomeWorkspace(
             )
         }
 
-        appToCustomize?.let { entry ->
-            var name by remember(entry.component) { mutableStateOf(aliases[entry.component.flattenToString()].orEmpty()) }
+        appToCustomize?.let { target ->
+            var name by remember(target.component) { mutableStateOf(aliases[target.component.flattenToString()].orEmpty()) }
             AlertDialog(
                 onDismissRequest = { appToCustomize = null },
                 title = { Text(stringResource(R.string.customize_app)) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        NameField(name, entry.label, stringResource(R.string.app_alias), onChange = { name = it })
-                        AppIconOptions(entry.component, entry, name.ifBlank { entry.label })
+                        NameField(name, target.label, stringResource(R.string.app_alias), onChange = { name = it })
+                        AppIconOptions(target.component, entries[target.component], name.ifBlank { target.label })
+                        MenuAction(stringResource(R.string.app_info)) {
+                            if (onAppInfo(target.component, target.label)) {
+                                appToCustomize = null
+                                dismissPanel()
+                            }
+                        }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        store.setAlias(entry.component, name)
+                        store.setAlias(target.component, name)
                         appToCustomize = null
                     }) { Text(stringResource(R.string.save_tile)) }
                 },
@@ -685,24 +923,17 @@ internal fun HomeWorkspace(
             )
         }
         if (configBusy) {
-            CompositionLocalProvider(LocalHomeReset provides null) {
-                AlertDialog(
-                    onDismissRequest = {},
-                    title = { Text(stringResource(R.string.configuration)) },
-                    text = { CircularProgressIndicator() },
-                    confirmButton = {},
-                )
-            }
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.configuration)) },
+                text = { CircularProgressIndicator() },
+                confirmButton = {},
+            )
         }
     }
 }
 
-@Composable
-private fun HomeTheme(resetHome: () -> Unit, scheme: ColorScheme, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalHomeReset provides resetHome) {
-        MaterialTheme(colorScheme = scheme, content = content)
-    }
-}
+private data class AppTarget(val component: ComponentName, val label: String)
 
 @Composable
 private fun HomeHeaderOverlay(
@@ -826,9 +1057,9 @@ private fun ScreenEditor(
             onDismissRequest = onClose,
             title = { Text(stringResource(R.string.screen_settings)) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NameField(name, defaultName, stringResource(R.string.screen_name), onChange = { name = it })
-                    TextButton(onClick = onRows) { Text(stringResource(R.string.manage_rows)) }
+                    MenuAction(stringResource(R.string.manage_rows), opensPage = true, onClick = onRows)
                 }
             },
             confirmButton = {
@@ -849,6 +1080,7 @@ private fun ScreenEditor(
 @Composable
 private fun RowEditor(page: HomePage, count: Int, onClose: () -> Unit, onAdd: () -> Unit, onRemove: (Int) -> Unit) {
     var removing by remember { mutableStateOf<Int?>(null) }
+    val list = rememberLazyListState()
     val row = removing
     if (row != null) {
         AlertDialog(
@@ -867,20 +1099,80 @@ private fun RowEditor(page: HomePage, count: Int, onClose: () -> Unit, onAdd: ()
             onDismissRequest = onClose,
             title = { Text(stringResource(R.string.manage_rows)) },
             text = {
-                LazyColumn(Modifier.heightIn(max = 290.dp)) {
-                    items(count) { index ->
-                        TextButton(
-                            enabled = count > 1,
-                            onClick = {
-                                if (page.tiles.any { index in it.cell.row until it.bottom }) removing = index
-                                else onRemove(index)
+                val colors = MaterialTheme.colorScheme
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(pluralStringResource(R.plurals.row_count, count, count), style = MaterialTheme.typography.titleSmall)
+                        if (list.canScrollForward || list.canScrollBackward) {
+                            Text(
+                                stringResource(R.string.scroll_for_rows),
+                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 300.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest)
+                            .drawWithContent {
+                                drawContent()
+                                val indicator = list.scrollIndicatorState ?: return@drawWithContent
+                                val extent = indicator.contentSize
+                                val viewport = indicator.viewportSize
+                                val track = size.height - 12.dp.toPx()
+                                if (extent == Int.MAX_VALUE || extent <= viewport || viewport <= 0 || track <= 0) {
+                                    return@drawWithContent
+                                }
+                                val fraction = (indicator.scrollOffset.toFloat() / (extent - viewport)).coerceIn(0f, 1f)
+                                val thickness = 3.dp.toPx()
+                                val length = (track * viewport / extent).coerceIn(minOf(20.dp.toPx(), track), track)
+                                val x = if (layoutDirection == LayoutDirection.Ltr) size.width - 7.dp.toPx() - thickness
+                                    else 7.dp.toPx()
+                                drawRoundRect(
+                                    colors.primary, Offset(x, 6.dp.toPx() + (track - length) * fraction),
+                                    Size(thickness, length), CornerRadius(thickness / 2),
+                                )
                             },
-                        ) { Text(stringResource(R.string.remove_row, index + 1)) }
+                        state = list,
+                    ) {
+                        items(count) { index ->
+                            val tiles = remember(page.tiles, index) {
+                                page.tiles.count { index in it.cell.row until it.bottom }
+                            }
+                            val canRemove = count > 1
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                    .clickable(
+                                        enabled = canRemove, role = Role.Button,
+                                        onClickLabel = stringResource(R.string.remove_row, index + 1),
+                                    ) {
+                                        if (tiles > 0) removing = index else onRemove(index)
+                                    }
+                                    .padding(start = 12.dp, end = 22.dp, top = 8.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.row_number, index + 1), color = colors.onSurface)
+                                    Text(
+                                        if (tiles == 0) stringResource(R.string.row_empty) else
+                                            pluralStringResource(R.plurals.row_tile_count, tiles, tiles),
+                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Text(
+                                    stringResource(R.string.remove_tile), style = MaterialTheme.typography.labelLarge,
+                                    color = if (canRemove) colors.error else colors.onSurface.copy(alpha = 0.38f),
+                                )
+                            }
+                            if (index < count - 1) HorizontalDivider(Modifier.padding(start = 12.dp, end = 22.dp))
+                        }
+                    }
+                    FilledTonalButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.add_row))
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = onAdd) { Text(stringResource(R.string.add_row)) } },
-            dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
+            confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },
         )
     }
 }

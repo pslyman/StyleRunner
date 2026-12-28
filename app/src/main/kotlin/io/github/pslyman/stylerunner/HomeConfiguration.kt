@@ -26,8 +26,9 @@ private val integerSettings = setOf(
     "aeroGlassStrength", "aeroCustomAccent",
 ) + MotionAnimation.entries.map(MotionAnimation::preferenceKey)
 private val booleanSettings = setOf(
-    "showScreenHeaders", "drawerGrid", "drawerKeyboard", "bendTiles", "returnToTile", "tileGradient",
-    "backgroundUsesImage", "aeroEnabled",
+    "showScreenHeaders", "drawerGrid", "drawerKeyboard", "drawerListIcons", "drawerSearchHidden",
+    "bendTiles", "returnToTile", "tileGradient",
+    "backgroundUsesImage", "aeroEnabled", "compactHomeMargins",
 )
 private val mapSettings = setOf("aliases", "customIcons", "packedIcons", "hiddenApps")
 private val stringSettings = setOf("iconPack", "backgroundImage", "tileLabelPosition", "tileLaunch", "screenHeaders") +

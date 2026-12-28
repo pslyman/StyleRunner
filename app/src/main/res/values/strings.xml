@@ -80,6 +80,12 @@
     <string name="wallpaper_applied">System wallpaper updated.</string>
     <string name="wallpaper_failed">Android couldn’t set this wallpaper.</string>
     <string name="customize_app">Customize app</string>
+    <string name="tile_actions">Tile actions</string>
+    <string name="launcher_tools">Launcher tools</string>
+    <string name="app_info">App info</string>
+    <string name="app_name_and_icon">Name and icon</string>
+    <string name="compact_home_margins">Use smaller Home margins</string>
+    <string name="native_app_shortcuts">App shortcuts</string>
     <string name="choose_app_icon">Choose from icon packs</string>
     <string name="search_icons">Search icons</string>
     <string name="no_pack_icons">No matching icons.</string>
@@ -139,6 +145,7 @@
     <string name="columns_limited">The grid cannot be narrower than its widest tile.</string>
     <string name="add_tile_at">Add tile at row %1$d, column %2$d</string>
     <string name="add_tile">Add a tile</string>
+    <string name="edit_tile">Edit tile</string>
     <string name="add_tile_confirm">Add</string>
     <string name="save_tile">Save</string>
     <string name="remove_tile">Remove</string>
@@ -152,6 +159,7 @@
     <string name="app_shortcut_description">A tile that opens an installed app</string>
     <string name="pick_widget">Choose a widget</string>
     <string name="edit_widget">Edit %1$s widget</string>
+    <string name="edit_widget_action">Edit widget</string>
     <string name="loading_choices">Loading…</string>
     <string name="widget_unavailable">Widget unavailable.</string>
     <string name="widget_pending">Finish adding the previous widget first.</string>
@@ -174,12 +182,18 @@
     <string name="tile_color">Tile color</string>
     <string name="tile_text_color">Tile text color</string>
     <string name="hex_color">Hex color (#RRGGBB)</string>
+    <string name="color_hue">Hue</string>
+    <string name="color_saturation">Saturation</string>
+    <string name="color_brightness">Brightness</string>
+    <string name="pick_from_wallpaper">Pick from wallpaper</string>
+    <string name="loading_wallpaper_colors">Finding wallpaper colors…</string>
+    <string name="wallpaper_colors_fallback">Wallpaper colors are unavailable. These suggestions use the Home background color.</string>
     <string name="default_color">Use default color</string>
     <string name="inherit_color">Use Home default</string>
     <string name="transparent_color">Transparent</string>
     <string name="motion">Motion and animations</string>
     <string name="motion_description">Swipe speed, scrolling, and how apps open</string>
-    <string name="bend_tiles">Bend tiles while scrolling</string>
+    <string name="bend_tiles">Bend tiles during page swipes</string>
     <string name="tile_launch_style">App opening animation</string>
     <string name="animation_speeds">Animation speeds</string>
     <string name="animation_speeds_description">Lower times are faster. These controls adjust StyleRunner’s animations; Android’s animation settings still apply.</string>
@@ -188,12 +202,12 @@
     <string name="motion_to_start">Return to the Start screen</string>
     <string name="motion_tile_panel">Open and close All apps, folders, and notes</string>
     <string name="motion_app_launch">App tile expansion</string>
-    <string name="motion_app_return">Tiles on return from an app</string>
+    <string name="motion_app_return">Home tile transition</string>
     <string name="reset_animation_speeds">Reset speeds</string>
     <string name="launch_tile_feedback">Expand from tile</string>
     <string name="launch_tile_feedback_description">Plays a short tile expansion before handing off to Android.</string>
     <string name="launch_tile_native_overlap">Overlap with Android (experimental)</string>
-    <string name="launch_tile_native_overlap_description">Starts Android’s opening transition while the tile is still expanding.</string>
+    <string name="launch_tile_native_overlap_description">Starts Android’s opening transition while the tile is still expanding. Works really well for Pixel / AOSP.</string>
     <string name="launch_tile_fade">Expand, then fade (experimental)</string>
     <string name="launch_tile_fade_description">Requests a short app fade after the tile finishes expanding. Android may use its own transition instead.</string>
     <string name="launch_system">System default</string>
@@ -205,6 +219,8 @@
     <string name="built_in_widget">StyleRunner</string>
     <string name="widget_suggested_size">%1$d × %2$d</string>
     <string name="app_icon_grid">Show icon grid</string>
+    <string name="app_list_icons">Show icons in list view</string>
+    <string name="search_hidden_apps">Include hidden apps in search</string>
     <string name="auto_keyboard">Open the search keyboard automatically</string>
     <string name="drawer_settings_description">App list, search keyboard, and hidden apps</string>
     <string name="search_apps">Search apps</string>
@@ -216,7 +232,22 @@
     </plurals>
     <string name="batch_does_not_fit">There aren’t enough empty tiles. Pick fewer apps or add rows.</string>
     <string name="manage_rows">Rows</string>
+    <plurals name="row_count">
+        <item quantity="one">%1$d row</item>
+        <item quantity="other">%1$d rows</item>
+    </plurals>
+    <string name="scroll_for_rows">Scroll to see all rows</string>
+    <string name="row_number">Row %1$d</string>
+    <string name="row_empty">Empty</string>
+    <plurals name="row_tile_count">
+        <item quantity="one">%1$d tile</item>
+        <item quantity="other">%1$d tiles</item>
+    </plurals>
     <string name="add_row">Add row</string>
     <string name="remove_row">Remove row %1$d</string>
-    <string name="remove_row_warning">This removes every app shortcut, widget, and note that touches this row.</string>
+    <string name="remove_row_warning">This removes every tile that touches this row, including widgets and notes.</string>
+    <string name="folder_preview">Folder preview</string>
+    <string name="folder_preview_icon">Folder icon or label</string>
+    <string name="folder_preview_cascade">App icon cascade</string>
+    <string name="folder_preview_carousel">App icon carousel</string>
 </resources>
