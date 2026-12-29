@@ -1,0 +1,18 @@
+StyleRunner is licensed under the MIT License. The following libraries and
+build tools are distributed under the Apache License, Version 2.0.
+See Apache-2.0.txt for a copy of that license.
+
+AndroidX and Jetpack Compose — The Android Open Source Project
+https://developer.android.com/jetpack/androidx
+
+Kotlin, kotlinx.coroutines, and JetBrains Annotations — JetBrains and contributors
+https://kotlinlang.org/
+
+Guava ListenableFuture — Google and contributors
+https://github.com/google/guava
+
+JSpecify — The JSpecify Authors
+https://jspecify.dev/
+
+Gradle Wrapper (build tool included in the source repository) — Gradle and contributors
+https://gradle.org/
