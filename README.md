@@ -16,6 +16,9 @@ StyleRunner is an Android home launcher inspired by Windows Phone and Zune, with
 - Folders
 - Nostalgia
 
+## Recommendations
+The Arcticons icon packs on F-Droid pairs really well with this launcher. 
+
 ## Install
 
 Download the APK from [GitHub Releases](https://github.com/pslyman/StyleRunner/releases), install it on Android 10 or newer, and select **StyleRunner** as your default Home app under **Settings → Apps → Default apps → Home app**.
