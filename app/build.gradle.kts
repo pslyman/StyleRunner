@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.pslyman.stylerunner"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     compileOptions {
@@ -30,5 +30,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("org.commonmark:commonmark:0.27.1")
     testImplementation("junit:junit:4.13.2")
 }

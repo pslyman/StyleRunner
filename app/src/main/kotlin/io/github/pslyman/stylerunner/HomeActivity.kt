@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.Settings
 import android.view.WindowManager
@@ -56,6 +57,8 @@ import java.text.Collator
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
+private const val HOME_SCROLL_HANDOFF_MILLIS = 350L
+
 class HomeActivity : ComponentActivity() {
     private val appLoader = Executors.newSingleThreadExecutor()
     private val user = Process.myUserHandle()
@@ -79,7 +82,7 @@ class HomeActivity : ComponentActivity() {
     }
     private var canSetHome by mutableStateOf(false)
     private var apps by mutableStateOf<List<AppEntry>?>(null)
-    private var homeRequests by mutableIntStateOf(0)
+    private var homeRequest by mutableStateOf<HomeResetRequest?>(null)
     private var returnRequests by mutableIntStateOf(0)
     private var unlockRequests by mutableIntStateOf(0)
     private val returnMotion = HomeReturnMotion()
@@ -155,6 +158,7 @@ class HomeActivity : ComponentActivity() {
             ContextCompat.RECEIVER_EXPORTED,
         )
         store = HomeStore(this)
+        lifecycleScope.launch { store.noteFiles.run { !configBusy && !restartForImport } }
         wallpaper = WallpaperManager.getInstance(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         window.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
@@ -162,7 +166,7 @@ class HomeActivity : ComponentActivity() {
         widgets.restore(savedInstanceState)
         if (savedInstanceState?.getBoolean("configurationImported") == true) {
             widgets.restoreAvailableWidgets()
-            homeRequests++
+            homeRequest = HomeResetRequest(animateStartScroll = false)
         }
         if (!awaitingUnlock && homeGestureFromOtherApp(intent)) returnMotion.prepare()
         setContent {
@@ -171,9 +175,13 @@ class HomeActivity : ComponentActivity() {
             val pack by produceState<IconPack?>(null, packName, apps) {
                 value = packName?.let { withContext(Dispatchers.IO) { store.iconPacks.load(it) } }
             }
+            val clock = if (store.pages.any { page -> page.tiles.any { it.content == TileContent.ClockDate } }) {
+                rememberClockReading()
+            } else null
             CompositionLocalProvider(
                 LocalAppearanceStore provides store,
                 LocalIconPack provides pack?.takeIf { it.packageName == packName },
+                LocalClockReading provides clock,
                 LocalSystemWallpaperColors provides systemWallpaperColors,
             ) {
                 HomeWorkspace(
@@ -182,7 +190,7 @@ class HomeActivity : ComponentActivity() {
                     apps = apps,
                     canSetHome = canSetHome,
                     wallpaperSupported = wallpaper.isWallpaperSupported,
-                    homeRequests = homeRequests,
+                    homeRequest = homeRequest,
                     returnRequests = returnRequests,
                     unlockRequests = unlockRequests,
                     returnMotion = returnMotion,
@@ -207,11 +215,20 @@ class HomeActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
-            shortcutReturn.onHome(intent, store.motionSettings.returnToTile && roles.isRoleHeld(RoleManager.ROLE_HOME))
             if (wasStopped || homeGestureFromOtherApp(intent)) {
+                shortcutReturn.onHome(intent, store.motionSettings.returnToTile && roles.isRoleHeld(RoleManager.ROLE_HOME))
                 if (awaitingUnlock) handleUnlock() else returnMotion.prepare()
                 returnRequests++
-            } else homeRequests++
+            } else {
+                // Android can briefly pause Home to deliver its own Home intent. That doesn't
+                // count as an app return when onResume runs.
+                wasAway = false
+                shortcutReturn.clear()
+                returnMotion.finish()
+                // Gesture navigation can still be showing its own transition after the intent arrives.
+                val scrollAfter = if (hasWindowFocus()) 0L else SystemClock.uptimeMillis() + HOME_SCROLL_HANDOFF_MILLIS
+                homeRequest = HomeResetRequest(animateStartScroll = true, scrollAfter = scrollAfter)
+            }
         }
     }
 
@@ -236,6 +253,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        store.noteFiles.setForeground(true)
         val unlocked = screenUnlocked()
         if (wasAway && unlocked && !awaitingUnlock && returnMotion.progress == 1f) returnMotion.prepare()
         wasStopped = false
@@ -254,6 +272,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        store.noteFiles.setForeground(false)
         returnMotion.finish()
         super.onPause()
     }
@@ -406,8 +425,10 @@ class HomeActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val pages = if (importing) emptyList() else widgets.portablePages(store.pages)
-                withContext(Dispatchers.IO) {
-                    if (importing) store.configuration.import(uri) else store.configuration.export(uri, pages)
+                store.noteFiles.duringConfiguration {
+                    withContext(Dispatchers.IO) {
+                        if (importing) store.configuration.import(uri) else store.configuration.export(uri, pages)
+                    }
                 }
                 Toast.makeText(
                     this@HomeActivity, if (importing) R.string.config_imported else R.string.config_exported, Toast.LENGTH_SHORT,

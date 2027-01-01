@@ -8,12 +8,25 @@ import android.content.res.Resources
 import android.content.res.XmlResourceParser
 import android.graphics.drawable.Drawable
 import android.util.Xml
+import androidx.annotation.StringRes
 import androidx.compose.runtime.compositionLocalOf
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 import java.io.IOException
 
 internal val LocalIconPack = compositionLocalOf<IconPack?> { null }
+internal val LocalUseCustomAppIcons = compositionLocalOf { true }
+
+internal enum class IconPackScope(
+    @get:StringRes val label: Int,
+    val includesAllApps: Boolean,
+    val includesFolderApps: Boolean,
+) {
+    EVERYWHERE(R.string.icon_pack_everywhere, includesAllApps = true, includesFolderApps = true),
+    HOME_AND_FOLDERS(R.string.icon_pack_home_and_folders, includesAllApps = false, includesFolderApps = true),
+    HOME_AND_ALL_APPS(R.string.icon_pack_home_and_all_apps, includesAllApps = true, includesFolderApps = false),
+    HOME_ONLY(R.string.icon_pack_home_only, includesAllApps = false, includesFolderApps = false),
+}
 
 internal data class IconPackChoice(val packageName: String, val label: String)
 internal data class PackedIcon(val packageName: String, val drawable: String) {

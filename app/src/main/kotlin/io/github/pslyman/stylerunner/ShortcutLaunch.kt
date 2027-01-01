@@ -53,6 +53,7 @@ internal data class ShortcutLaunch(
 
 private val shortcutEasing = CubicBezierEasing(0.30f, 0.20f, 0.28f, 1f)
 private const val NATIVE_HANDOFF_PROGRESS = 0.75f
+private const val CONTENT_FADE_START = 0.25f
 
 @Composable
 internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boolean, onClosed: () -> Unit) {
@@ -62,6 +63,10 @@ internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boo
     var windowOffset by remember { mutableStateOf(Offset.Zero) }
     val background = MaterialTheme.colorScheme.background
     val tileColor = request.visual.background
+    val handoffProgress = if (request.style == TileLaunch.TILE_NATIVE_OVERLAP) NATIVE_HANDOFF_PROGRESS else 1f
+    val contentAlpha = {
+        1f - ((progress.value - CONTENT_FADE_START) / (handoffProgress - CONTENT_FADE_START)).coerceIn(0f, 1f)
+    }
 
     LaunchedEffect(request) {
         var attempted = false
@@ -72,12 +77,12 @@ internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boo
         withTimeoutOrNull(timeout) {
             withFrameNanos {} // Lay out the copy at the source before it starts moving.
             progress.animateTo(1f, tween(request.durationMillis, easing = shortcutEasing)) {
-                if (request.style == TileLaunch.TILE_NATIVE_OVERLAP && !attempted && value >= NATIVE_HANDOFF_PROGRESS) {
+                if (request.style == TileLaunch.TILE_NATIVE_OVERLAP && !attempted && value >= handoffProgress) {
                     attempted = true
                     launched = handoff()
                 }
             }
-            if (request.style == TileLaunch.TILE_FADE) withFrameNanos {} // Present the fully expanded tile first.
+            if (!attempted) withFrameNanos {} // Present the fully expanded tile before handing off.
         }
         progress.snapTo(1f)
         if (!attempted) launched = handoff()
@@ -125,10 +130,9 @@ internal fun ShortcutLaunchOverlay(request: ShortcutLaunch, onHandoff: () -> Boo
                 val fraction = progress.value
                 scaleX = lerp(1f, 3.5f, fraction * fraction)
                 scaleY = scaleX
+                alpha = contentAlpha()
             },
-            labelModifier = if (request.icon == null) Modifier else Modifier.graphicsLayer {
-                alpha = 1f - ((progress.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
-            },
+            labelModifier = Modifier.graphicsLayer { alpha = contentAlpha() },
             centerIconProgress = { progress.value },
         )
     }

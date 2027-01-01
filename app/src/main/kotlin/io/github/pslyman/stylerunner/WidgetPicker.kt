@@ -52,6 +52,7 @@ internal fun WidgetPicker(
     colors: HomeColors,
     onClose: () -> Unit,
     onNote: () -> Unit,
+    onClock: () -> Unit,
     onAllApps: () -> Unit,
     onFolder: () -> Unit,
     onWidget: (WidgetChoice) -> Unit,
@@ -63,9 +64,10 @@ internal fun WidgetPicker(
     val search = query.trim()
     val builtInName = stringResource(R.string.app_name)
     val note = stringResource(R.string.sticky_note)
+    val clock = stringResource(R.string.clock_date)
     val allApps = stringResource(R.string.all_apps)
     val folder = stringResource(R.string.folder)
-    val builtIns = listOf(note to onNote, allApps to onAllApps, folder to onFolder)
+    val builtIns = listOf(note to onNote, clock to onClock, allApps to onAllApps, folder to onFolder)
         .filter { (name, _) -> builtInName.contains(search, true) || name.contains(search, true) }
     val groups = remember(choices, search) {
         choices.orEmpty().filter { it.label.contains(search, true) || it.providerName.contains(search, true) }
@@ -84,8 +86,12 @@ internal fun WidgetPicker(
                     if (builtIns.isNotEmpty()) item(key = "built-in") { WidgetGroupHeading(builtInName) }
                     items(builtIns, key = { it.first }) { (label, action) ->
                         WidgetCard(label, stringResource(R.string.built_in_widget), action) {
-                            val isNote = label == note
-                            BuiltInPreview(colors, if (isNote) stringResource(R.string.note_placeholder) else label, note = isNote)
+                            if (label == clock) {
+                                ClockDateFace(Color(colors.text), Modifier.size(164.dp, 88.dp).background(Color(colors.tile)))
+                            } else {
+                                val isNote = label == note
+                                BuiltInPreview(colors, if (isNote) stringResource(R.string.note_placeholder) else label, note = isNote)
+                            }
                         }
                     }
                     for ((packageName, members) in groups) {

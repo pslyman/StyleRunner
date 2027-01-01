@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -53,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -61,6 +64,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -93,6 +99,7 @@ internal fun AppDrawer(
     hiddenApps: Set<String>,
     aliases: Map<String, String>,
     settings: DrawerSettings,
+    visible: Boolean,
     ready: Boolean,
     pull: DrawerPull,
     onClose: () -> Unit,
@@ -102,8 +109,23 @@ internal fun AppDrawer(
 ) {
     var query by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
+    var searchFocused by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val hideKeyboard = remember(focusManager, keyboard) {
+        {
+            if (searchFocused) focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
+    val keyboardOnScroll = remember(hideKeyboard) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f && searchFocused) hideKeyboard()
+                return Offset.Zero
+            }
+        }
+    }
     val search = query.trim()
     val visibleApps = remember(apps, hiddenApps) {
         if (hiddenApps.isEmpty()) apps else apps?.filterNot { it.component.flattenToString() in hiddenApps }
@@ -120,6 +142,7 @@ internal fun AppDrawer(
         Orientation.Vertical,
         enabled = ready && !scroll.canScrollBackward,
         onDragStarted = {
+            if (searchFocused) hideKeyboard()
             pull.settling?.cancel()
             pull.dragging = true
         },
@@ -135,14 +158,13 @@ internal fun AppDrawer(
     )
     val openFirst = {
         if (search.isNotEmpty()) results?.firstOrNull()?.let {
-            focusManager.clearFocus()
-            keyboard?.hide()
+            hideKeyboard()
             onOpen(it, it.displayName(aliases), null)
         }
         Unit
     }
-    LaunchedEffect(ready, settings.autoKeyboard) {
-        if (ready && settings.autoKeyboard) {
+    LaunchedEffect(visible, settings.autoKeyboard) {
+        if (visible && settings.autoKeyboard) {
             focus.requestFocus()
             keyboard?.show()
         }
@@ -170,6 +192,7 @@ internal fun AppDrawer(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                .onFocusChanged { searchFocused = it.isFocused }
                 .focusRequester(focus)
                 .onPreviewKeyEvent {
                     if (it.key == Key.Enter || it.key == Key.NumPadEnter) {
@@ -187,19 +210,20 @@ internal fun AppDrawer(
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { heading() },
             style = MaterialTheme.typography.titleLarge,
         )
-        AppCollection(
-            results, aliases, settings.grid, Modifier.weight(1f),
-            emptyMessage = if (search.isEmpty()) R.string.no_apps else R.string.no_search_results,
-            listState = listState,
-            gridState = gridState,
-            showListIcons = settings.listIcons,
-            onCustomize = onCustomize,
-            onChoose = { entry, bounds ->
-                focusManager.clearFocus()
-                keyboard?.hide()
-                onOpen(entry, entry.displayName(aliases), bounds)
-            },
-        )
+        CompositionLocalProvider(LocalUseCustomAppIcons provides LocalAppearanceStore.current.iconPackScope.includesAllApps) {
+            AppCollection(
+                results, aliases, settings.grid, Modifier.weight(1f).nestedScroll(keyboardOnScroll),
+                emptyMessage = if (search.isEmpty()) R.string.no_apps else R.string.no_search_results,
+                listState = listState,
+                gridState = gridState,
+                showListIcons = settings.listIcons,
+                onCustomize = onCustomize,
+                onChoose = { entry, bounds ->
+                    hideKeyboard()
+                    onOpen(entry, entry.displayName(aliases), bounds)
+                },
+            )
+        }
     }
 }
 
@@ -227,6 +251,7 @@ internal fun FolderContents(
     onOpen: (AppEntry, String, Rect) -> Unit,
 ) {
     val columns = folder.apps.size.coerceIn(2, 5)
+    val useCustomIcons = LocalAppearanceStore.current.iconPackScope.includesFolderApps
     Column(Modifier.width((columns * 76).dp + 24.dp).padding(12.dp)) {
         Text(
             folder.name, Modifier.padding(4.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
@@ -244,7 +269,9 @@ internal fun FolderContents(
                     val entry = entries[member.component]
                     val label = aliases[member.component.flattenToString()] ?: entry?.label ?: member.label
                     if (entry != null) {
-                        AppChoice(entry, label, true, null, null) { _, bounds -> onOpen(entry, label, bounds) }
+                        CompositionLocalProvider(LocalUseCustomAppIcons provides useCustomIcons) {
+                            AppChoice(entry, label, true, null, null) { _, bounds -> onOpen(entry, label, bounds) }
+                        }
                     } else {
                         Box(Modifier.heightIn(min = 96.dp).padding(6.dp), contentAlignment = Alignment.Center) {
                             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
@@ -397,17 +424,20 @@ private fun AppChoice(
 @Composable
 internal fun rememberAppIcon(entry: AppEntry?, component: ComponentName? = entry?.component): Drawable? {
     val store = LocalAppearanceStore.current
-    val pack = LocalIconPack.current
+    val useCustomIcons = LocalUseCustomAppIcons.current
+    val pack = if (useCustomIcons) LocalIconPack.current else null
     val resources = LocalResources.current
-    val key = component?.flattenToString()
-    val legacy = store.customIcons[key]
-    val override = store.packedIcons[key]?.let(PackedIcon::decode)
-    val icon by produceState<Drawable?>(null, entry, component, legacy, override, pack, resources) {
-        value = withContext(Dispatchers.IO) {
-            override?.let { store.iconPacks.getIcon(it) }
-                ?: legacy?.let { store.images.loadMaskedIcon(it, resources) }
-                ?: component?.let { pack?.getIcon(it) }
-                ?: entry?.activity?.getIcon(0)
+    val componentKey = component?.flattenToString()
+    val legacy = if (useCustomIcons) store.customIcons[componentKey] else null
+    val override = if (useCustomIcons) store.packedIcons[componentKey]?.let(PackedIcon::decode) else null
+    val icon by key(useCustomIcons) {
+        produceState<Drawable?>(null, entry, component, legacy, override, pack, resources) {
+            value = withContext(Dispatchers.IO) {
+                override?.let { store.iconPacks.getIcon(it) }
+                    ?: legacy?.let { store.images.loadMaskedIcon(it, resources) }
+                    ?: component?.let { pack?.getIcon(it) }
+                    ?: entry?.activity?.getIcon(0)
+            }
         }
     }
     return icon

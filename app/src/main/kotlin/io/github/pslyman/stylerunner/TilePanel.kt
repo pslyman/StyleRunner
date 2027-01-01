@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,15 +47,23 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private const val DRAWER_LAUNCH_HANDOFF_EXPANSION = 0.45f
 
 @Composable
 internal fun TilePanel(
@@ -60,12 +73,14 @@ internal fun TilePanel(
     onClosed: () -> Unit,
     onDismiss: () -> Unit = {},
     pullOffset: () -> Float = { 0f },
+    onClosingHandoff: (() -> Boolean)? = null,
     drawer: @Composable (Boolean) -> Unit,
 ) {
     val expanded = remember(request) { Animatable(0f) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var ready by remember(request) { mutableStateOf(false) }
     val closed by rememberUpdatedState(onClosed)
+    val closingHandoff by rememberUpdatedState(onClosingHandoff)
     val folder = request.content as? TileContent.Folder
     val title = folder?.name ?: stringResource(R.string.all_apps)
     val dismiss by rememberUpdatedState(onDismiss)
@@ -73,8 +88,19 @@ internal fun TilePanel(
 
     LaunchedEffect(request, visible) {
         ready = false
-        expanded.animateTo(if (visible) 1f else 0f, tween(durationMillis, easing = FastOutSlowInEasing))
-        if (visible) ready = true else closed()
+        val handoff = closingHandoff.takeUnless { visible }
+        var launchSucceeded: Boolean? = null
+        expanded.animateTo(if (visible) 1f else 0f, tween(durationMillis, easing = FastOutSlowInEasing)) {
+            if (handoff != null && launchSucceeded == null && value <= DRAWER_LAUNCH_HANDOFF_EXPANSION) {
+                launchSucceeded = handoff()
+            }
+        }
+        if (visible) {
+            ready = true
+        } else {
+            val shouldClose = launchSucceeded ?: handoff?.invoke() ?: true
+            if (shouldClose) closed()
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -135,32 +161,35 @@ internal fun NotePanel(
 ) {
     val note = request.content as TileContent.StickyNote
     val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val safe = WindowInsets.safeDrawing
     val inset = 8.dp
-    var expanded by remember(request) { mutableStateOf(!request.inline) }
     val progress = remember(request) { Animatable(0f) }
     val showHeader by remember { derivedStateOf { progress.value > 0.55f } }
     val closed by rememberUpdatedState(onClosed)
     val dismiss by rememberUpdatedState(onClose)
     val text = store.noteText(note.id)
+    var editing by remember(request) { mutableStateOf(true) }
+    var fieldValue by remember(request) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val viewScroll = rememberScrollState()
+    val files = store.noteFiles
+    val fileState = files.state(note)
+    val conflict = fileState as? NoteFileState.Conflict
+    var showConflict by remember(conflict) { mutableStateOf(conflict != null) }
+    val scope = rememberCoroutineScope()
     val fontScale = store.fontSizes.notes
     val compact = MaterialTheme.typography.bodySmall.scaledBy(fontScale).copy(color = request.text)
-    val start = request.origin()
-    val padding = with(LocalDensity.current) { inset.roundToPx() * 2 }
-    val overflow = if (!expanded && visible) noteOverflows(
-        text, compact, Constraints(
-            maxWidth = (start.width.roundToInt() - padding).coerceAtLeast(0),
-            maxHeight = (start.height.roundToInt() - padding).coerceAtLeast(0),
-        ),
-    ) else false
-    LaunchedEffect(overflow) { if (overflow) expanded = true }
-    LaunchedEffect(request) {
-        focus.requestFocus()
-        keyboard?.show()
+    val expandedStyle = MaterialTheme.typography.bodyLarge.scaledBy(fontScale).copy(color = request.text, textAlign = TextAlign.Left)
+    LaunchedEffect(request, editing, visible) {
+        if (visible && editing && !showConflict) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
-    LaunchedEffect(visible, expanded) {
-        val target = if (visible && expanded) 1f else 0f
+    LaunchedEffect(showConflict) { if (showConflict) keyboard?.hide() }
+    LaunchedEffect(visible) {
+        val target = if (visible) 1f else 0f
         if (progress.value != target) {
             progress.animateTo(target, tween(durationMillis, easing = FastOutSlowInEasing))
         }
@@ -196,17 +225,91 @@ internal fun NotePanel(
             ) {
                 if (showHeader) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            enabled = visible,
+                            onClick = {
+                                if (editing) {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    fieldValue = fieldValue.copy(composition = null)
+                                }
+                                editing = !editing
+                            },
+                        ) {
+                            Icon(
+                                painterResource(if (editing) R.drawable.ic_note_view else R.drawable.ic_edit_tile),
+                                stringResource(if (editing) R.string.note_view_mode else R.string.edit_note),
+                                tint = request.text,
+                            )
+                        }
                         TextButton(onClick = onClose) { Text(stringResource(R.string.done), color = request.text) }
                     }
+                    when (fileState) {
+                        is NoteFileState.Conflict -> TextButton(onClick = { showConflict = true }) {
+                            Text(stringResource(R.string.note_file_conflict), color = request.text)
+                        }
+                        NoteFileState.Unavailable -> TextButton(onClick = files::refreshSoon) {
+                            Text(stringResource(R.string.note_file_retry), color = request.text)
+                        }
+                        null -> note.file?.let { Text(it.name, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    }
                 }
-                // Keep the same text field and its IME connection throughout the resize.
-                NoteInput(
-                    text, { store.writeNote(note.id, it) },
-                    if (showHeader) MaterialTheme.typography.bodyLarge.scaledBy(fontScale).copy(color = request.text) else compact,
-                    Modifier.weight(1f).fillMaxWidth().focusRequester(focus),
-                )
+                val body = Modifier.weight(1f).fillMaxWidth()
+                if (editing) {
+                    val input = if (fieldValue.text == text) fieldValue else fieldValue.copy(text = text, composition = null)
+                    // Keep the same text field and its IME connection throughout the resize.
+                    NoteInput(
+                        input, {
+                            fieldValue = it
+                            if (it.text != text) files.edit(note, it.text)
+                        },
+                        if (showHeader) expandedStyle else compact,
+                        body.focusRequester(focus),
+                    )
+                } else {
+                    val preview = files.preview(note)
+                    val reader = body.verticalScroll(viewScroll)
+                    if (preview.isEmpty()) Text(stringResource(R.string.note_view_empty), reader, style = expandedStyle)
+                    else NoteMarkdown(preview, expandedStyle, reader)
+                }
             }
         }
     }
+    if (visible && showConflict && conflict != null) {
+        NoteConflictDialog(
+            text, conflict.latest,
+            onClose = { showConflict = false },
+            onChoose = { keepLocal -> scope.launch { files.resolve(note, conflict.latest, keepLocal) } },
+        )
+    }
+}
+
+@Composable
+private fun NoteConflictDialog(current: String, latest: String, onClose: () -> Unit, onChoose: (Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(R.string.note_file_conflict)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.note_conflict_message))
+                Text(stringResource(R.string.note_current_version), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall)
+                Text(noteConflictPreview(current))
+                Text(stringResource(R.string.note_latest_version), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall)
+                Text(noteConflictPreview(latest))
+            }
+        },
+        confirmButton = { TextButton(onClick = { onChoose(false) }) { Text(stringResource(R.string.note_use_latest)) } },
+        dismissButton = { TextButton(onClick = { onChoose(true) }) { Text(stringResource(R.string.note_keep_current)) } },
+    )
+}
+
+@Composable
+private fun noteConflictPreview(text: String): String = when {
+    text.isEmpty() -> stringResource(R.string.note_empty_version)
+    text.length > 4000 -> text.take(4000) + "…"
+    else -> text
 }

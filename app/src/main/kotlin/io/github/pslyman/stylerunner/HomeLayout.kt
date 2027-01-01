@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntOffset
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -138,7 +139,8 @@ sealed interface TileContent {
         val provider: ComponentName? = null,
     ) : TileContent
 
-    data class StickyNote(val id: String) : TileContent
+    data class StickyNote(val id: String, val file: NoteFileLink? = null) : TileContent
+    data object ClockDate : TileContent
 
     data class Folder(
         val name: String,
@@ -158,6 +160,8 @@ enum class FolderPreview(val label: Int) {
     CAROUSEL(R.string.folder_preview_carousel),
 }
 
+internal val widgetOffsetRange = -32..32
+
 data class Tile(
     val cell: Cell,
     val content: TileContent,
@@ -166,6 +170,7 @@ data class Tile(
     val backgroundColor: Int? = null,
     val textColor: Int? = null,
     val aeroAccent: Boolean = false,
+    val widgetOffset: IntOffset = IntOffset.Zero,
 ) {
     val region = GridRegion(cell, columns, rows)
     val right get() = region.right
@@ -266,6 +271,7 @@ class HomeStore(context: Context) {
     internal val images = AppearanceImages(context.applicationContext)
     internal val iconPacks = IconPacks(context.packageManager)
     internal val configuration = HomeConfiguration(context.contentResolver, preferences, images)
+    internal val noteFiles = NoteFiles(context.contentResolver, this)
     var pages by mutableStateOf(
         load() ?: listOf(HomePage(START_PAGE_ID, 1, tiles = listOf(Tile(Cell(0, 0), TileContent.AllApps)))),
     )
@@ -291,6 +297,11 @@ class HomeStore(context: Context) {
     internal var compactHomeMargins by mutableStateOf(preferences.getBoolean("compactHomeMargins", false))
         private set
     internal var iconPackPackage by mutableStateOf(preferences.getString("iconPack", null))
+        private set
+    internal var iconPackScope by mutableStateOf(
+        IconPackScope.entries.firstOrNull { it.name == preferences.getString("iconPackScope", null) }
+            ?: IconPackScope.EVERYWHERE,
+    )
         private set
     internal var background by mutableStateOf(
         HomeBackground(
@@ -379,12 +390,18 @@ class HomeStore(context: Context) {
         return page
     }
 
-    fun putTile(pageId: String, tile: Tile, replace: Boolean = false, alias: String? = null): Boolean {
+    fun putTile(
+        pageId: String, tile: Tile, replace: Boolean = false, alias: String? = null, initialNoteRevision: String? = null,
+    ): Boolean {
         val page = pages.find { it.id == pageId } ?: return false
         val updated = page.withTile(tile, replace) ?: return false
         val shortcut = tile.content as? TileContent.Shortcut
         val names = if (alias != null && shortcut != null) aliases.withAlias(shortcut.component, alias) else aliases
-        save(pages.map { if (it.id == pageId) updated else it }, names)
+        val note = tile.content as? TileContent.StickyNote
+        val oldNote = page.tiles.find { it.cell == tile.cell }?.content as? TileContent.StickyNote
+        val changedLink = note?.id?.takeIf { initialNoteRevision != null || note.file != oldNote?.file }
+        save(pages.map { if (it.id == pageId) updated else it }, names, changedLink, initialNoteRevision)
+        if (changedLink != null) noteFiles.linkChanged(changedLink)
         return true
     }
 
@@ -519,6 +536,11 @@ class HomeStore(context: Context) {
         iconPackPackage = packageName
     }
 
+    internal fun setIconPackScope(scope: IconPackScope) {
+        preferences.edit { putString("iconPackScope", scope.name) }
+        iconPackScope = scope
+    }
+
     internal fun setTileCornerRadius(radius: Int) {
         val updated = radius.coerceIn(0, 32)
         preferences.edit { putInt("tileCornerRadius", updated) }
@@ -618,20 +640,41 @@ class HomeStore(context: Context) {
         preferences.edit { putString("note.$id", text) }
     }
 
+    internal fun noteRevision(id: String) = preferences.getString("noteRevision.$id", null)
+
+    internal fun recordNoteSync(id: String, revision: String, text: String = noteText(id)) {
+        noteState(id).value = text
+        preferences.edit {
+            putString("note.$id", text)
+            putString("noteRevision.$id", revision)
+        }
+    }
+
+    internal fun linkedNotes() = pages.asSequence().flatMap { it.tiles.asSequence() }
+        .mapNotNull { it.content as? TileContent.StickyNote }.filter { it.file != null }
+
     private fun noteState(id: String) = noteStates.getOrPut(id) {
         mutableStateOf(preferences.getString("note.$id", "").orEmpty())
     }
 
     private fun forgetNote(tile: Tile) {
         val note = tile.content as? TileContent.StickyNote ?: return
-        preferences.edit { remove("note.${note.id}") }
+        preferences.edit {
+            remove("note.${note.id}")
+            remove("noteRevision.${note.id}")
+        }
         noteStates.remove(note.id)
+        noteFiles.linkChanged(note.id)
     }
 
-    private fun save(updated: List<HomePage>, names: Map<String, String> = aliases) {
+    private fun save(
+        updated: List<HomePage>, names: Map<String, String> = aliases,
+        changedNoteLink: String? = null, initialNoteRevision: String? = null,
+    ) {
         preferences.edit {
             putString("pages", pagesToJson(updated).toString())
             if (names != aliases) putString("aliases", JSONObject(names).toString())
+            if (changedNoteLink != null) putString("noteRevision.$changedNoteLink", initialNoteRevision)
         }
         pages = updated
         aliases = names
@@ -706,11 +749,7 @@ internal fun pagesFromJson(array: JSONArray): List<HomePage> = List(array.length
         id = page.getString("id"),
         number = page.getInt("number"),
         columns = page.getInt("columns"),
-        tiles = (0 until tiles.length()).mapNotNull { index ->
-            val tile = tiles.getJSONObject(index)
-            // Older layouts and backups may contain the retired built-in clock.
-            if (tile.has("clock")) null else tileFromJson(tile)
-        },
+        tiles = List(tiles.length()) { tileFromJson(tiles.getJSONObject(it)) },
         name = page.optString("name").takeIf { it.isNotBlank() },
         rowCount = page.optInt("rows").takeIf { it > 0 },
     )
@@ -724,6 +763,8 @@ internal fun Tile.toJson(): JSONObject = JSONObject()
     .put("backgroundColor", backgroundColor)
     .put("textColor", textColor)
     .put("aeroAccent", aeroAccent.takeIf { it })
+    .put("widgetOffsetX", widgetOffset.x.takeUnless { it == 0 })
+    .put("widgetOffsetY", widgetOffset.y.takeUnless { it == 0 })
     .apply {
         when (val item = content) {
             is TileContent.Shortcut -> {
@@ -746,14 +787,21 @@ internal fun Tile.toJson(): JSONObject = JSONObject()
                 .put("apps", JSONArray(item.apps.map {
                     JSONObject().put("component", it.component.flattenToString()).put("label", it.label)
                 })))
-            is TileContent.StickyNote -> put("noteId", item.id)
+            is TileContent.StickyNote -> {
+                put("noteId", item.id)
+                item.file?.let { put("noteFile", it.toJson()) }
+            }
+            TileContent.ClockDate -> put("clock", true)
             TileContent.AllApps -> put("allApps", true)
         }
     }
 
 internal fun tileFromJson(value: JSONObject): Tile {
     val content = when {
-        value.has("noteId") -> TileContent.StickyNote(value.getString("noteId"))
+        value.has("noteId") -> TileContent.StickyNote(
+            value.getString("noteId"), value.optJSONObject("noteFile")?.let(::noteFileFromJson),
+        )
+        value.has("clock") -> TileContent.ClockDate
         value.optBoolean("allApps") -> TileContent.AllApps
         value.has("folder") -> {
             val folder = value.getJSONObject("folder")
@@ -796,5 +844,9 @@ internal fun tileFromJson(value: JSONObject): Tile {
         backgroundColor = value.optInt("backgroundColor").takeIf { value.has("backgroundColor") },
         textColor = value.optInt("textColor").takeIf { value.has("textColor") },
         aeroAccent = value.optBoolean("aeroAccent"),
+        widgetOffset = IntOffset(
+            value.optInt("widgetOffsetX").coerceIn(widgetOffsetRange),
+            value.optInt("widgetOffsetY").coerceIn(widgetOffsetRange),
+        ),
     )
 }

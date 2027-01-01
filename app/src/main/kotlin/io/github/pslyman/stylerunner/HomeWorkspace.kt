@@ -6,9 +6,11 @@ import android.content.pm.ShortcutInfo
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -145,8 +147,11 @@ private val navigationFade = Brush.verticalGradient(
     1f to Color.Black.copy(alpha = 0.85f),
 )
 
+internal class HomeResetRequest(val animateStartScroll: Boolean, val scrollAfter: Long = 0L)
+
 @OptIn(ExperimentalFoundationApi::class)
-private class HomePageScroll(item: Int = 0, offset: Int = 0, var cacheRows: Boolean = false) {
+internal class HomePageScroll(item: Int = 0, offset: Int = 0, var cacheRows: Boolean = false) {
+    var rows: GridRows? = null
     val list = LazyListState(
         object : LazyLayoutCacheWindow {
             override fun Density.calculateAheadWindow(viewport: Int) = if (cacheRows) viewport / 3 else 0
@@ -155,6 +160,23 @@ private class HomePageScroll(item: Int = 0, offset: Int = 0, var cacheRows: Bool
         firstVisibleItemIndex = item,
         firstVisibleItemScrollOffset = offset,
     )
+
+    suspend fun animateToTop(animation: AnimationSpec<Float>, scrollAfter: Long) {
+        if (!list.canScrollBackward && !list.isScrollInProgress) return
+        delay(scrollAfter - SystemClock.uptimeMillis())
+        list.scroll {
+            // Use the first row of the lazy item to scroll the full distance without a jump.
+            val firstRow = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex }?.key as? Int
+            val rowTop = firstRow?.let { rows?.top(it) } ?: return@scroll
+            val distance = rowTop + list.firstVisibleItemScrollOffset
+            var scrolled = 0f
+            animate(0f, -distance.toFloat(), animationSpec = animation) { position, _ ->
+                scrolled += scrollBy(position - scrolled)
+            }
+        }
+        // Account for rounding or a layout change while the scroll was running.
+        if (list.canScrollBackward) list.scrollToItem(0)
+    }
 }
 
 private val pageScrollSaver = Saver<MutableMap<String, HomePageScroll>, Bundle>(
@@ -183,7 +205,7 @@ internal fun HomeWorkspace(
     apps: List<AppEntry>?,
     canSetHome: Boolean,
     wallpaperSupported: Boolean,
-    homeRequests: Int,
+    homeRequest: HomeResetRequest?,
     returnRequests: Int,
     unlockRequests: Int,
     returnMotion: HomeReturnMotion,
@@ -243,8 +265,9 @@ internal fun HomeWorkspace(
     }
     val pageStates = rememberSaveableStateHolder()
     val pageScrolls = rememberSaveable(saver = pageScrollSaver) { mutableMapOf() }
-    fun resetPageScrolls() {
+    fun resetPageScrolls(except: HomePageScroll? = null) {
         for (pageScroll in pageScrolls.values) {
+            if (pageScroll === except) continue
             val scroll = pageScroll.list
             if (scroll.firstVisibleItemIndex != 0 || scroll.firstVisibleItemScrollOffset != 0 ||
                 scroll.isScrollInProgress
@@ -256,7 +279,8 @@ internal fun HomeWorkspace(
     val drawerOrigins = remember { DrawerTileOrigins() }
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val scope = rememberCoroutineScope()
-    var resetPending by remember { mutableStateOf(false) }
+    var pendingReset by remember { mutableStateOf<HomeResetRequest?>(null) }
+    val resetPending by remember { derivedStateOf { pendingReset != null } }
     val changePage: (Int) -> Unit = remember(pager, scope, pageSnap) {
         { page ->
             scope.launch {
@@ -274,9 +298,11 @@ internal fun HomeWorkspace(
     val tileDrag = remember { HomeTileDrag() }
     var panel by remember { mutableStateOf<TilePanelRequest?>(null) }
     var panelVisible by remember { mutableStateOf(false) }
+    var pendingDrawerLaunch by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var shortcutLaunch by remember { mutableStateOf<ShortcutLaunch?>(null) }
     var handedOff by remember(shortcutLaunch) { mutableStateOf(false) }
     val closePanel = {
+        pendingDrawerLaunch = null
         if (panel != null) {
             focus.clearFocus()
             keyboard?.hide()
@@ -312,7 +338,7 @@ internal fun HomeWorkspace(
                 // Use the same tile bounds on close even if the keyboard remeasures Home.
                 val source = request.origin()
                 focus.clearFocus()
-                keyboard?.hide()
+                if (!store.drawerSettings.autoKeyboard) keyboard?.hide()
                 request.copy(origin = { source })
             } else request
             panelVisible = true
@@ -377,11 +403,12 @@ internal fun HomeWorkspace(
     LaunchedEffect(returnRequest) {
         if (returnRequest > 0) returnMotion.play(returnRequest, motion.duration(MotionAnimation.APP_RETURN))
     }
-    val resetHome: () -> Unit = {
+    val resetHome: (HomeResetRequest) -> Unit = { request ->
         lockMotion = null
         focus.clearFocus(force = true)
         keyboard?.hide()
         panelVisible = false
+        pendingDrawerLaunch = null
         shortcutLaunch = null
         editing = false
         showHomeMenu = false
@@ -393,26 +420,30 @@ internal fun HomeWorkspace(
         appToCustomize = null
         tileActions = null
         tileEdit = null
-        resetPending = true
+        pendingReset = request
     }
     // Keep the current page in place until the panel has animated back to its tile.
-    val readyToReset = resetPending && panel == null
-    LaunchedEffect(readyToReset) {
-        if (!readyToReset) return@LaunchedEffect
+    val readyReset = pendingReset.takeIf { panel == null }
+    LaunchedEffect(readyReset) {
+        if (readyReset == null) return@LaunchedEffect
         try {
             val start = store.pages.indexOfFirst { it.id == START_PAGE_ID }.coerceAtLeast(0)
-            resetPageScrolls()
-            if (ValueAnimator.areAnimatorsEnabled()) {
-                val duration = motion.duration(MotionAnimation.TO_START)
-                if (pager.getOffsetDistanceInPages(start) != 0f || pager.isScrollInProgress) {
+            val animateReset = ValueAnimator.areAnimatorsEnabled()
+            val onStart = pager.getOffsetDistanceInPages(start) == 0f && !pager.isScrollInProgress
+            val startScroll = pageScrolls[START_PAGE_ID].takeIf { animateReset && onStart && readyReset.animateStartScroll }
+            resetPageScrolls(except = startScroll)
+            if (animateReset) {
+                val animation = tween<Float>(motion.duration(MotionAnimation.TO_START), easing = FastOutSlowInEasing)
+                if (onStart) {
+                    startScroll?.animateToTop(animation, readyReset.scrollAfter)
+                } else {
                     // The default pager animation jumps ahead before animating a long trip.
-                    val returnToStartSlide = tween<Float>(duration, easing = FastOutSlowInEasing)
                     pager.scroll {
                         with(pager) { updateTargetPage(start) }
                         val layout = pager.layoutInfo
                         val distance = pager.getOffsetDistanceInPages(start) * (layout.pageSize + layout.pageSpacing)
                         var scrolled = 0f
-                        animate(0f, distance, animationSpec = returnToStartSlide) { position, _ ->
+                        animate(0f, distance, animationSpec = animation) { position, _ ->
                             scrolled += scrollBy(position - scrolled)
                         }
                         with(pager) { updateCurrentPage(start) }
@@ -422,11 +453,11 @@ internal fun HomeWorkspace(
                 pager.scrollToPage(start)
             }
         } finally {
-            resetPending = false
+            if (pendingReset === readyReset) pendingReset = null
         }
     }
-    LaunchedEffect(homeRequests) {
-        if (homeRequests > 0) resetHome()
+    LaunchedEffect(homeRequest) {
+        if (homeRequest != null) resetHome(homeRequest)
     }
     LaunchedEffect(returnRequests) {
         if (returnRequests > 0) {
@@ -442,9 +473,14 @@ internal fun HomeWorkspace(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         lockMotion = null
         tileActions = null
+        pendingDrawerLaunch = null
         if (!handedOff) shortcutLaunch = null
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { shortcutLaunch = null }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        shortcutLaunch = null
+        // Android may cover Home before the drawer reaches its tile. Don't show it on return.
+        if (!panelVisible && panel?.content == TileContent.AllApps) dismissPanel()
+    }
 
     BackHandler {
         when {
@@ -453,7 +489,7 @@ internal fun HomeWorkspace(
             showEditMenu -> showEditMenu = false
             shortcutLaunch != null -> shortcutLaunch = null
             lockMotion != null -> lockMotion = null
-            else -> resetHome()
+            else -> resetHome(HomeResetRequest(animateStartScroll = true))
         }
     }
 
@@ -574,7 +610,7 @@ internal fun HomeWorkspace(
                             ) { gridTopPadding ->
                                 HomeGrid(
                                     page = page,
-                                    scroll = scroll,
+                                    pageScroll = pageScroll,
                                     contentPadding = PaddingValues(top = gridTopPadding, bottom = bottomPadding),
                                     modifier = Modifier.shadeBehindHeader(scroll, statusPadding, gridTopPadding),
                                     entries = entries,
@@ -675,19 +711,39 @@ internal fun HomeWorkspace(
                     when (val content = request.content) {
                         TileContent.AllApps -> {
                             val pull = remember(request) { DrawerPull() }
-                            TilePanel(request, panelVisible, duration, onClosed = onPanelClosed, pullOffset = { pull.offset }) { ready ->
+                            TilePanel(
+                                request, panelVisible, duration,
+                                onClosed = onPanelClosed,
+                                pullOffset = { pull.offset },
+                                onClosingHandoff = pendingDrawerLaunch?.let { launch ->
+                                    {
+                                        if (pendingDrawerLaunch !== launch || panel !== request) {
+                                            true
+                                        } else {
+                                            pendingDrawerLaunch = null
+                                            val launched = launch()
+                                            if (!launched) panelVisible = true
+                                            launched
+                                        }
+                                    }
+                                },
+                            ) { ready ->
                                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                                     AppDrawer(
-                                        orderedApps, store.hiddenApps.keys, aliases, store.drawerSettings, ready,
+                                        orderedApps, store.hiddenApps.keys, aliases, store.drawerSettings,
+                                        visible = panelVisible, ready = ready,
                                         pull = pull,
                                         onClose = closePanel,
                                         onSettings = {
                                             closePanel()
                                             showSettings = true
                                         },
-                                        onCustomize = { appToCustomize = AppTarget(it.component, it.label) },
+                                        onCustomize = { if (panelVisible) appToCustomize = AppTarget(it.component, it.label) },
                                         onOpen = { entry, label, bounds ->
-                                            if (onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM)) dismissPanel()
+                                            if (panelVisible && panel === request) {
+                                                closePanel()
+                                                pendingDrawerLaunch = { onOpenApp(entry.component, label, bounds, null, TileLaunch.SYSTEM) }
+                                            }
                                         },
                                     )
                                 }
@@ -903,6 +959,7 @@ internal fun HomeWorkspace(
                 appGrid = store.drawerSettings.grid,
                 colors = colors,
                 widgets = widgets,
+                noteFiles = store.noteFiles,
                 onClose = { tileEdit = null },
                 onSave = { tile, alias ->
                     if (store.putTile(page.id, tile, replace = edit.tile != null, alias = alias)) {

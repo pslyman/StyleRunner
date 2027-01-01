@@ -16,3 +16,7 @@ https://jspecify.dev/
 
 Gradle Wrapper (build tool included in the source repository) — Gradle and contributors
 https://gradle.org/
+
+commonmark-java — Atlassian Pty Ltd and contributors
+https://github.com/commonmark/commonmark-java
+See commonmark-java.txt for its BSD 2-Clause license.

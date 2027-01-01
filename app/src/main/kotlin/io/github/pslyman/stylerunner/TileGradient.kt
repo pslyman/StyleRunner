@@ -54,7 +54,7 @@ internal fun HomeColors.surfaceFor(
 ): TileSurface {
     val custom = tile.backgroundColor?.let { Color(it) }
     if (custom?.alpha == 0f) return TileSurface(custom)
-    val reading = tile.content is TileContent.StickyNote
+    val reading = tile.content is TileContent.StickyNote || tile.content == TileContent.ClockDate
     fun finished(base: Color) = aero?.tileColor(base, tile.aeroAccent, reading, preserveBaseColor = custom != null) ?: base
     val rim = aero?.tileRim(tile.aeroAccent, custom?.alpha ?: 1f)
     if (custom != null || !gradient.enabled) {

@@ -10,6 +10,9 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
+        <intent>
             <action android:name="org.adw.launcher.THEMES" />
         </intent>
         <intent>

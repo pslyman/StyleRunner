@@ -31,7 +31,7 @@ private val booleanSettings = setOf(
     "backgroundUsesImage", "aeroEnabled", "compactHomeMargins",
 )
 private val mapSettings = setOf("aliases", "customIcons", "packedIcons", "hiddenApps")
-private val stringSettings = setOf("iconPack", "backgroundImage", "tileLabelPosition", "tileLaunch", "screenHeaders") +
+private val stringSettings = setOf("iconPack", "iconPackScope", "backgroundImage", "tileLabelPosition", "tileLaunch", "screenHeaders") +
     HomeGesture.entries.flatMap { listOf("gesture.${it.name}", "gesture.${it.name}.app") }
 
 internal class HomeConfiguration(
@@ -51,7 +51,7 @@ internal class HomeConfiguration(
         }
         val manifest = JSONObject()
             .put("version", FORMAT_VERSION)
-            .put("pages", pagesToJson(portablePages))
+            .put("pages", pagesToJson(portablePages.withoutNoteFiles()))
             .put("settings", settings)
             .put("notes", notes)
             .put("localBackground", "localWallpaperId" in snapshot)
@@ -80,7 +80,7 @@ internal class HomeConfiguration(
         try {
             val manifest = readArchive(uri, artwork)
             require(manifest.getInt("version") in 1..FORMAT_VERSION)
-            val pages = pagesFromJson(manifest.getJSONArray("pages"))
+            val pages = pagesFromJson(manifest.getJSONArray("pages")).withoutNoteFiles()
             validatePages(pages)
             val notes = manifest.getJSONObject("notes")
             val settings = manifest.getJSONObject("settings")
@@ -155,6 +155,13 @@ internal class HomeConfiguration(
             is String -> putString(key, value)
         }
     }
+}
+
+private fun List<HomePage>.withoutNoteFiles() = map { page ->
+    page.copy(tiles = page.tiles.map { tile ->
+        val note = tile.content as? TileContent.StickyNote
+        if (note?.file == null) tile else tile.copy(content = note.copy(file = null))
+    })
 }
 
 private fun JSONObject.strictString(key: String) = get(key) as? String ?: throw JSONException(key)

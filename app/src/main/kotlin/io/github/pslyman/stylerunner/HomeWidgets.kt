@@ -24,6 +24,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.Toast
+import androidx.compose.ui.unit.IntOffset
 import androidx.core.os.BundleCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -294,6 +295,13 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
     private val checkLongPress = Runnable { openActions() }
     var onInterceptRequest: ((Long, Boolean) -> Unit)? = null
     var onActions: (() -> Unit)? = null
+    var contentOffset = IntOffset.Zero
+        set(value) {
+            if (field == value) return
+            field = value
+            clipToPadding = value == IntOffset.Zero
+            requestLayout()
+        }
     var zeroPadding = false
         set(value) {
             if (field == value) return
@@ -391,6 +399,11 @@ internal class HostedWidgetView(context: Context) : AppWidgetHostView(context) {
             )
         }
         super.onLayout(changed, left, top, right, bottom)
+        // Keep the host's footprint and provider size; move the child and its touch targets together.
+        getChildAt(0)?.apply {
+            offsetLeftAndRight(contentOffset.x)
+            offsetTopAndBottom(contentOffset.y)
+        }
     }
 
     private fun applyWidgetPadding() {

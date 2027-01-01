@@ -40,11 +40,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-enum class TileLabelPosition(@get:StringRes val label: Int, val alignment: Alignment, val textAlign: TextAlign) {
+enum class TileLabelPosition(
+    @get:StringRes val label: Int,
+    val alignment: Alignment,
+    val textAlign: TextAlign,
+    val atTop: Boolean = false,
+) {
     CENTER(R.string.label_center, Alignment.Center, TextAlign.Center),
-    TOP_LEFT(R.string.label_top_left, AbsoluteAlignment.TopLeft, TextAlign.Left),
-    TOP_RIGHT(R.string.label_top_right, AbsoluteAlignment.TopRight, TextAlign.Right),
+    TOP_LEFT(R.string.label_top_left, AbsoluteAlignment.TopLeft, TextAlign.Left, atTop = true),
+    TOP_CENTER(R.string.label_top_center, Alignment.TopCenter, TextAlign.Center, atTop = true),
+    TOP_RIGHT(R.string.label_top_right, AbsoluteAlignment.TopRight, TextAlign.Right, atTop = true),
     BOTTOM_RIGHT(R.string.label_bottom_right, AbsoluteAlignment.BottomRight, TextAlign.Right),
+    BOTTOM_CENTER(R.string.label_bottom_center, Alignment.BottomCenter, TextAlign.Center),
     BOTTOM_LEFT(R.string.label_bottom_left, AbsoluteAlignment.BottomLeft, TextAlign.Left),
 }
 
@@ -246,14 +253,26 @@ private fun IconPackPicker(store: HomeStore, onClose: () -> Unit) {
         onDismissRequest = onClose,
         title = { Text(stringResource(R.string.icon_pack)) },
         text = {
-            Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                RadioOption(stringResource(R.string.system_icons), store.iconPackPackage == null) { store.setIconPack(null) }
-                packs?.let { installed ->
-                    for (pack in installed) {
-                        RadioOption(pack.label, store.iconPackPackage == pack.packageName) { store.setIconPack(pack.packageName) }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.selectableGroup()) {
+                    RadioOption(stringResource(R.string.system_icons), store.iconPackPackage == null) { store.setIconPack(null) }
+                    packs?.let { installed ->
+                        for (pack in installed) {
+                            RadioOption(pack.label, store.iconPackPackage == pack.packageName) { store.setIconPack(pack.packageName) }
+                        }
+                        if (installed.isEmpty()) Text(stringResource(R.string.no_icon_packs))
                     }
-                    if (installed.isEmpty()) Text(stringResource(R.string.no_icon_packs))
                 }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SettingsHeading(stringResource(R.string.icon_pack_scope))
+                Column(Modifier.selectableGroup()) {
+                    for (scope in IconPackScope.entries) {
+                        RadioOption(stringResource(scope.label), store.iconPackScope == scope) {
+                            store.setIconPackScope(scope)
+                        }
+                    }
+                }
+                Text(stringResource(R.string.icon_pack_scope_description), style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.done)) } },

@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -83,7 +83,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun HomeGrid(
     page: HomePage,
-    scroll: LazyListState,
+    pageScroll: HomePageScroll,
     contentPadding: PaddingValues,
     modifier: Modifier,
     entries: Map<ComponentName, AppEntry>,
@@ -113,6 +113,7 @@ internal fun HomeGrid(
     onTileActions: (TileActionsRequest) -> Unit,
     onOpenPanel: (TilePanelRequest) -> Unit,
 ) {
+    val scroll = pageScroll.list
     val longPress by rememberUpdatedState(onEmptyLongPress)
     val doubleTap by rememberUpdatedState(onEmptyDoubleTap)
     val handlesDoubleTap = onEmptyDoubleTap != null
@@ -156,6 +157,7 @@ internal fun HomeGrid(
         val rows = remember(height, pitchPx, gapPx, fitViewport, layoutRows) {
             GridRows(height, pitchPx, gapPx, fitViewport, layoutRows)
         }
+        SideEffect { pageScroll.rows = rows }
         fun rowTop(row: Int) = with(density) { rows.top(row).toDp() }
         fun rowHeight(row: Int, count: Int) = with(density) { rows.height(row, count).toDp() }
         val rowCount = page.rowCount ?: if (editing) {
@@ -281,6 +283,7 @@ internal fun HomeGrid(
                                     val icon = if (launch != null) rememberAppIcon(entry, component) else null
                                     WidgetTile(
                                         item, widgets, editing, modifier.clip(tileShape).then(surface.fill),
+                                        contentOffset = tile.widgetOffset,
                                         onEdit = { onEdit(tile) },
                                         onActions = { openActions(item.label) },
                                         onLaunch = launch?.takeIf { item.widgetId > 0 }?.let { preview ->
@@ -289,7 +292,7 @@ internal fun HomeGrid(
                                         onReconnect = { widgets.reconnect(page.id, tile) },
                                     )
                                 }
-                                is TileContent.StickyNote, is TileContent.Folder, TileContent.AllApps -> BuiltInTile(
+                                is TileContent.StickyNote, is TileContent.Folder, TileContent.AllApps, TileContent.ClockDate -> BuiltInTile(
                                     tile, page.id, drawerOrigins, store, colors, editing, modifier.clip(tileShape).then(surface.fill),
                                     entries = entries, animateFolderPreview = animateFolderPreviews,
                                     panelColor = surface.color,
@@ -509,7 +512,7 @@ internal fun TileIconContents(
                         IntSize(labelView.width, labelView.height), IntSize(width, height), layoutDirection,
                     )
                     val iconCenterY = (height - iconView.height) / 2
-                    val iconY = if (labelPosition == TileLabelPosition.TOP_LEFT || labelPosition == TileLabelPosition.TOP_RIGHT) {
+                    val iconY = if (labelPosition.atTop) {
                         maxOf(iconCenterY, labelSpace)
                     } else minOf(iconCenterY, height - labelSpace - iconView.height)
                     iconView.place(iconX, lerp(iconY, iconCenterY, centerIconProgress()))
@@ -560,6 +563,7 @@ private fun WidgetTile(
     widgets: HomeWidgets,
     editing: Boolean,
     modifier: Modifier,
+    contentOffset: IntOffset,
     onEdit: () -> Unit,
     onActions: () -> Unit,
     onLaunch: ((ShortcutOrigin) -> Unit)?,
@@ -568,6 +572,9 @@ private fun WidgetTile(
     val origin = remember(item.widgetId) { ShortcutOrigin() }
     DisposableEffect(origin) { onDispose { origin.coordinates = null } }
     val actionLabel = stringResource(R.string.tile_actions)
+    val pixelOffset = with(LocalDensity.current) {
+        IntOffset(contentOffset.x.dp.roundToPx(), contentOffset.y.dp.roundToPx())
+    }
     val reconnecting = item.widgetId <= 0 && item.provider != null
     val nativeActions = onActions.takeIf { !editing && !reconnecting && onLaunch == null }
     Box(
@@ -619,6 +626,7 @@ private fun WidgetTile(
                 update = { container ->
                     (container.getChildAt(0) as? HostedWidgetView)?.apply {
                         zeroPadding = item.zeroPadding
+                        this.contentOffset = pixelOffset
                         this.onActions = nativeActions
                     }
                     container.importantForAccessibility = if (editing || onLaunch != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS

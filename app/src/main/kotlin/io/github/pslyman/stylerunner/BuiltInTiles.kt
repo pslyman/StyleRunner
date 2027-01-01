@@ -5,6 +5,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,13 +47,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.coroutineContext
@@ -64,7 +63,6 @@ internal data class TilePanelRequest(
     val origin: () -> Rect,
     val background: Color,
     val text: Color,
-    val inline: Boolean = false,
     val cornerRadius: Dp = 0.dp,
 )
 
@@ -108,7 +106,7 @@ internal fun BuiltInTile(
     val request = remember(tile.content, panelColor, textColor, radius) {
         TilePanelRequest(tile.content, { origin }, panelColor, textColor, cornerRadius = radius)
     }
-    val open: (Boolean) -> Unit = { inline -> onOpen(request.copy(inline = inline)) }
+    val open = { onOpen(request) }
     val bounds = modifier.onGloballyPositioned {
         origin = if (tile.content == TileContent.AllApps) it.boundsInRoot()
         else Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
@@ -123,13 +121,15 @@ internal fun BuiltInTile(
             val label = folder?.name ?: stringResource(R.string.all_apps)
             val preview = folder?.preview ?: FolderPreview.ICON_OR_LABEL
             val members = folder?.apps.orEmpty()
-            val icon = if (preview == FolderPreview.ICON_OR_LABEL) rememberPackedIcon(folder?.packedIcon) else null
+            val icon = if (preview == FolderPreview.ICON_OR_LABEL) {
+                rememberPackedIcon(folder?.packedIcon)
+            } else null
             Box(
                 bounds.combinedClickable(
                     role = Role.Button,
                     onLongClickLabel = stringResource(R.string.tile_actions),
                     onLongClick = if (editing) null else { { onActions(label) } },
-                    onClick = { if (editing) onEdit() else open(false) },
+                    onClick = { if (editing) onEdit() else open() },
                 ),
             ) {
                 TileIconContents(
@@ -138,23 +138,27 @@ internal fun BuiltInTile(
                     compactLabel = folder != null,
                 ) { slotModifier ->
                     val previewModifier = slotModifier.clearAndSetSemantics {}
-                    when (preview) {
-                        FolderPreview.ICON_OR_LABEL ->
-                            AppIcon(icon, label, Modifier.size(32.dp).then(previewModifier), textColor)
-                        FolderPreview.CASCADE ->
-                            FolderCascade(members, entries, textColor, previewModifier)
-                        FolderPreview.CAROUSEL ->
-                            FolderCarousel(members, entries, textColor, animateFolderPreview, previewModifier)
+                    CompositionLocalProvider(LocalUseCustomAppIcons provides store.iconPackScope.includesFolderApps) {
+                        when (preview) {
+                            FolderPreview.ICON_OR_LABEL ->
+                                AppIcon(icon, label, Modifier.size(32.dp).then(previewModifier), textColor)
+                            FolderPreview.CASCADE ->
+                                FolderCascade(members, entries, textColor, previewModifier)
+                            FolderPreview.CAROUSEL ->
+                                FolderCarousel(members, entries, textColor, animateFolderPreview, previewModifier)
+                        }
                     }
                 }
             }
         }
         is TileContent.StickyNote -> StickyNoteTile(
-            text = store.noteText(content.id),
+            text = store.noteFiles.preview(content),
+            fileState = store.noteFiles.state(content),
             fontScale = store.fontSizes.notes,
             editing = editing, textColor = textColor,
             modifier = bounds, onEdit = onEdit, onActions = onActions, onOpen = open,
         )
+        TileContent.ClockDate -> ClockDateTile(textColor, editing, bounds, tile.widgetOffset, onEdit, onActions)
         else -> Unit
     }
 }
@@ -268,81 +272,60 @@ private fun FolderCarousel(
 @Composable
 private fun StickyNoteTile(
     text: String,
+    fileState: NoteFileState?,
     fontScale: Int,
     editing: Boolean,
     textColor: Color,
     modifier: Modifier,
     onEdit: () -> Unit,
     onActions: (String) -> Unit,
-    onOpen: (Boolean) -> Unit,
+    onOpen: () -> Unit,
 ) {
     val style = MaterialTheme.typography.bodySmall.scaledBy(fontScale).copy(color = textColor, textAlign = TextAlign.Left)
     val noteLabel = stringResource(R.string.sticky_note)
     val expandLabel = stringResource(R.string.expand_note)
-    val density = LocalDensity.current
-
-    val inset = tileLabelPadding
-    val empty = text.isEmpty()
-    BoxWithConstraints(modifier) {
-        val limit = with(density) {
-            val padding = inset.roundToPx() * 2
-            Constraints(
-                maxWidth = (constraints.maxWidth - padding).coerceAtLeast(0),
-                maxHeight = (constraints.maxHeight - padding).coerceAtLeast(0),
-            )
-        }
-        val overflow = noteOverflows(text, style, limit)
-        val editLabel = stringResource(R.string.edit_note)
-        Box(
-            Modifier.fillMaxSize().semantics { if (text.isEmpty()) contentDescription = noteLabel }
-                .combinedClickable(
-                    role = Role.Button,
-                    onClickLabel = if (!editing && overflow) expandLabel else editLabel,
-                    onLongClickLabel = stringResource(R.string.tile_actions),
-                    onLongClick = if (editing) null else { { onActions(noteLabel) } },
-                    onClick = { if (editing) onEdit() else onOpen(!overflow) },
-                ),
-            contentAlignment = AbsoluteAlignment.TopLeft,
-        ) {
-            Text(
-                text.ifEmpty { stringResource(R.string.note_placeholder) },
-                Modifier.padding(inset),
-                style = if (empty) {
-                    style.copy(color = textColor.copy(alpha = 0.65f))
-                } else style,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    val editLabel = stringResource(R.string.edit_note)
+    val status = when (fileState) {
+        is NoteFileState.Conflict -> stringResource(R.string.note_file_conflict)
+        NoteFileState.Unavailable -> stringResource(R.string.note_file_unavailable_short)
+        null -> null
     }
-}
-
-@Composable
-internal fun noteOverflows(text: String, style: TextStyle, limit: Constraints): Boolean {
-    val measurer = rememberTextMeasurer(cacheSize = 0)
-    return remember(measurer, text, style, limit) {
-        text.isNotEmpty() && measurer.measure(
-            text = text, style = style, overflow = TextOverflow.Ellipsis, constraints = limit,
-        ).hasVisualOverflow
+    Column(
+        modifier.fillMaxSize().semantics { if (text.isEmpty()) contentDescription = noteLabel }
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (editing) editLabel else expandLabel,
+                onLongClickLabel = stringResource(R.string.tile_actions),
+                onLongClick = if (editing) null else { { onActions(noteLabel) } },
+                onClick = if (editing) onEdit else onOpen,
+            ).padding(tileLabelPadding),
+    ) {
+        val body = Modifier.weight(1f, fill = false)
+        if (text.isEmpty()) {
+            Text(stringResource(R.string.note_placeholder), body, style = style.copy(color = textColor.copy(alpha = 0.65f)))
+        } else {
+            NoteMarkdown(text.take(32_000), style, body)
+        }
+        if (status != null) {
+            Text(status, color = textColor, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
 @Composable
 internal fun NoteInput(
-    text: String,
-    onChange: (String) -> Unit,
+    value: TextFieldValue,
+    onChange: (TextFieldValue) -> Unit,
     style: TextStyle,
     modifier: Modifier = Modifier,
 ) {
     val description = stringResource(R.string.note_text)
-    var fieldValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    val empty = text.isEmpty()
+    val empty = value.text.isEmpty()
     val inputStyle = style.copy(textAlign = TextAlign.Left)
     BasicTextField(
-        value = if (fieldValue.text == text) fieldValue else fieldValue.copy(text = text),
-        onValueChange = {
-            fieldValue = it
-            if (it.text != text) onChange(it.text)
-        },
+        value = value,
+        onValueChange = { onChange(continueNoteList(value, it)) },
         modifier = modifier.semantics { contentDescription = description },
         textStyle = inputStyle,
         cursorBrush = SolidColor(style.color),
